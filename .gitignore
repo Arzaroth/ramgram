@@ -1,0 +1,5 @@
+.blood/
+target/
+*.session
+.env
+__pycache__/
