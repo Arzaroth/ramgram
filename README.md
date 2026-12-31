@@ -6,8 +6,9 @@ Download more RAM. ramgram gives a virtual machine swap space that lives in a
 Telegram channel, so its memory pages leave as messages and come back when they are
 needed.
 
-**Status** Just started. It offers a disk that QEMU can use, but keeps it in its own
-memory, so you gain nothing yet. The rest is in the [roadmap](ROADMAP.md).
+**Status** Early. It offers a disk that QEMU can use and turns its pages into messages, but
+only pretends to send them, so you gain nothing yet. The rest is in the
+[roadmap](ROADMAP.md).
 
 ## How it will work
 

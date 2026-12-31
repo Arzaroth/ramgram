@@ -19,7 +19,8 @@ follow the [glossary](brain/glossary.md), and the reasons are in the
       _Decided: [rarely, since sending is what is limited](brain/decisions/DEC-20261231-60864d-packs-and-old-pages.md)._
 - [x] Encrypt with a key that exists only in memory.
       _Decided: [each page on its own](brain/decisions/DEC-20261231-4406bf-sealed-pages.md)._
-- [ ] A pretend Telegram with the delays and sending limits of the real one.
+- [x] A pretend Telegram with the delays and sending limits of the real one.
+      _Decided: [slow on purpose](brain/decisions/DEC-20261231-fdae13-pretend-telegram.md)._
 
 ## 2 - A guest that swaps
 

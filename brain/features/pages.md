@@ -9,6 +9,7 @@ steps, and is told how they went.
 3. `next()` gives the next step, or nothing until something happens.
 4. `sent`, `unsent`, `fetched`, `unfetched` and `deleted` report on a step.
 5. Look at `is_full()` before every request, and take no more while it is true.
+6. When the client is gone, call `leave()`. While `owes()` is true, answers are still to come.
 
 | Step | What to do |
 | --- | --- |
