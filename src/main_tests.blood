@@ -1,0 +1,24 @@
+namespace ramgram
+
+priv fn bytes(text: str) -> u64 { if Size.parse(text) is .Some(size) { size.bytes } else { 0 } }
+
+test "sizes are written with powers of 1024" {
+    assert bytes("4096") == 4096 && bytes("4K") == 4096 && bytes("8k") == 8192
+    assert bytes("512M") == 512 << 20 && bytes("8g") == 8 << 30 && bytes("2T") == 2 << 40
+}
+
+test "what is no whole number of pages is no size" {
+    for text in ["", "K", "0", "0G", "-4K", "4KB", "4 K", "1.5G", "5000", "2K", "18446744073709551615", "16777216T", "é"] { assert bytes(text) == 0 }
+}
+
+test "the command line asks for a socket and a size" {
+    let .Serve { socket, size } = cli.parse<Command>(["serve", "/tmp/s", "--size", "8M"])?
+    assert socket == "/tmp/s" && size.bytes == 8 << 20
+    assert (try cli.parse<Command>(["serve", "/tmp/s", "-s", "8X"])) is .Err(refused) && refused.code == 2 && refused.message.contains("multiple of 4K")
+}
+
+test "a socket that cannot be made ends the program" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs, std.sys.Stdio.Null } {
+        assert run(.Serve { socket: "/dev/null/disk", size: Size { bytes: PAGE } }) == 1
+    }
+}

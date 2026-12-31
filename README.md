@@ -6,8 +6,8 @@ Download more RAM. ramgram gives a virtual machine swap space that lives in a
 Telegram channel, so its memory pages leave as messages and come back when they are
 needed.
 
-**Status** Just started, and there is nothing to run yet. What exists is the part that
-talks to QEMU. The rest is in the [roadmap](ROADMAP.md).
+**Status** Just started. It offers a disk that QEMU can use, but keeps it in its own
+memory, so you gain nothing yet. The rest is in the [roadmap](ROADMAP.md).
 
 ## How it will work
 
@@ -26,6 +26,14 @@ guest kernel -> disk -> QEMU -> NBD socket -> ramgram -> Telegram
 
 The Telegram side is [telegore](https://github.com/Arzaroth/telegore), a client library
 written for this.
+
+## Try it
+
+```sh
+mise x -- blood build ramgram.main -o ramgram
+./ramgram serve /tmp/disk.sock --size 512M
+nbdinfo 'nbd+unix:///?socket=/tmp/disk.sock'
+```
 
 ## Should I use it?
 

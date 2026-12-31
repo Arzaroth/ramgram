@@ -1,0 +1,58 @@
+namespace ramgram.serve
+
+const FILE_TYPE: u16 = 0xf000
+const SOCKET: u16 = 0xc000
+const SEND_AT: u64 = 1 << 20
+
+/// Offers a disk of `size` bytes at `path`, to one client after the other, until something fails.
+pub fn serve(path: str, size: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError } {
+    let listener = open(path)?
+    defer std.sys.Net.close_quiet(move listener)
+    let disk = Memory.new(size)
+    std.sys.Stdio.eprintln("ramgram: listening on $path")
+    loop {
+        let client = std.sys.Unix.accept(listener)?
+        try { visit(move client, mut disk)? } catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("ramgram: a client left early: ${kind.message()}")
+            ramgram.nbd.TalkError.Garbled => std.sys.Stdio.eprintln("ramgram: dropped a client that does not speak NBD")
+        }
+    }
+}
+
+/// A socket only this user can reach. One left behind by a server that is gone is replaced, and
+/// the lock keeps two servers that start together from replacing each other's.
+pub fn open(path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.lock_path(path)?
+    defer std.sys.Fs.Lock.release(move lock)
+    if is_abandoned(path)? { std.sys.Fs.remove(path)? }
+    std.sys.Unix.listen_with_mode(path, 8, 0o600)?
+}
+
+priv fn is_abandoned(path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.mode & FILE_TYPE != SOCKET { return false }
+    let there = std.sys.Unix.connect(path) catch {
+        std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ECONNREFUSED => return true
+        _ => ?
+    }
+    std.sys.Net.close_quiet(move there)
+    false
+}
+
+/// Serves one client until it leaves.
+pub fn visit(move client: std.os.Fd, mut disk: Memory) needs { std.sys.Net } fails { std.sys.IoError, ramgram.nbd.TalkError } {
+    let mine = move client
+    defer std.sys.Net.close_quiet(move mine)
+    let talk = ramgram.nbd.Talk.new(disk.size())
+    let got = std.bytes.Bytes.new()
+    loop {
+        std.sys.Net.send(mine, talk.take())?
+        if talk.is_over() { return }
+        got.clear()
+        if std.sys.Net.recv(mine, mut got)? == 0 { return }
+        talk.hear(got)
+        while talk.next()? is .Some(request) {
+            disk.serve(mut talk, request)
+            if talk.waiting() >= SEND_AT { std.sys.Net.send(mine, talk.take())? }
+        }
+    }
+}

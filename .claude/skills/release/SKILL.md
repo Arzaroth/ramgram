@@ -8,7 +8,7 @@ guest can swap.
 
 1. Land the work through PRs. Run `mise run audit` and `mise x -- .repo/test`.
 2. On a topic branch, move Unreleased in CHANGELOG.md under the version and date.
-   Bump `version` in package.blood.
+   Bump `version` in package.blood and in src/main.blood.
 3. End the commit with `Decision: DEC-20261231-7d60ba` and
    `Brain-unchanged: brain/architecture/shape.md | Version bump`.
 4. Merge the PR once it is green.

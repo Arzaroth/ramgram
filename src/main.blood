@@ -1,0 +1,32 @@
+namespace ramgram
+
+/// Swap space for a virtual machine, kept somewhere else.
+@derive(cli.Command)
+@cli.Command(name: "ramgram", version: "0.1.0")
+pub enum Command {
+    /// Offer a disk over NBD on a Unix socket.
+    Serve {
+        /// Where the socket goes. Only you can connect to it.
+        @cli.Command(positional: true)
+        socket: str
+        /// How large the disk is, such as 512M or 8G.
+        @cli.Command(short: "s")
+        size: Size
+    }
+}
+
+bundle Machine = { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, Machine } { cli.run<Command>() { command => run(command) } }
+
+/// Carries out a command and gives the exit status.
+fn run(command: Command) -> u8 needs { Machine } {
+    let .Serve { socket, size } = command
+    try { ramgram.serve.serve(socket, size.bytes)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("ramgram: ${e.path}: ${e.kind.message()}")
+            return 1
+        }
+    }
+    0
+}

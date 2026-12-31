@@ -1,0 +1,36 @@
+namespace ramgram
+
+/// The kernel swaps whole pages, so a size is a multiple of one.
+pub const PAGE: u64 = 4096
+
+/// A number of bytes, written with K, M, G or T for powers of 1024.
+@derive(Show, Eq, Copy)
+pub struct Size { bytes: u64 }
+
+pub fn Size.parse(text: str) -> Option<Size> {
+    let digits = text.len()
+    let shift: u64 = 0
+    if text.len() > 1 {
+        shift = match text.byte(text.len() - 1) {
+            'K' | 'k' => 10
+            'M' | 'm' => 20
+            'G' | 'g' => 30
+            'T' | 't' => 40
+            _ => 0
+        }
+        if shift > 0 { digits -= 1 }
+    }
+    let number = std.num.parse_u64(text[0..digits]) catch { _ => return .None }
+    if number == 0 || number > std.u64.MAX >> shift { return .None }
+    let bytes = number << shift
+    if bytes % PAGE != 0 { return .None }
+    .Some(Size { bytes })
+}
+
+impl cli.Value for Size {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Size fails { cli.ValueError } {
+        Size.parse(texts[0]) ?? fail cli.ValueError { text: texts[0].clone(), expected: "a multiple of 4K, such as 512M or 8G" }
+    }
+    fn choices() -> Vec<str> { [] }
+}

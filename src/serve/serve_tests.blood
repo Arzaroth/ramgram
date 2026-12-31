@@ -1,0 +1,160 @@
+namespace ramgram.serve
+
+bundle Sockets = { std.sys.Unix, std.sys.Net }
+
+const MIB: u64 = 1 << 20
+/// The path of a socket has to fit in 104 bytes on macOS, and its usual folder takes most of them.
+const SHORT: str = "/tmp"
+const NAMES_EXPORT: [u8; 20] = [0, 0, 0, 3, 73, 72, 65, 86, 69, 79, 80, 84, 0, 0, 0, 1, 0, 0, 0, 0]
+const GREETING_SIZE: u64 = 18 + 10
+
+priv fn ask(mut out: std.bytes.Bytes, command: u16, offset: u64, length: u64) {
+    out.push_u32_be(0x2560_9513)
+    out.push_u16_be(0)
+    out.push_u16_be(command)
+    out.push_u64_be(offset + 1)
+    out.push_u64_be(offset)
+    out.push_u32_be(length.to_u32())
+}
+
+priv fn hello() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(NAMES_EXPORT)
+    b
+}
+
+/// Everything the server says until it closes.
+priv fn rest(client: std.os.Fd) -> std.bytes.Bytes needs { Sockets } fails { std.sys.IoError } {
+    let said = std.bytes.Bytes.new()
+    while std.sys.Net.recv(client, mut said)? > 0 {}
+    said
+}
+
+/// What a client that sends `asked` and waits gets back, without the greeting.
+priv fn answers_to(mut disk: Memory, asked: std.bytes.Bytes) -> Vec<u8> needs { Sockets } fails { std.sys.IoError, ramgram.nbd.TalkError } {
+    let (client, server) = std.sys.Unix.pair()?
+    defer std.sys.Net.close_quiet(move client)
+    {
+        errdefer std.sys.Net.close_quiet(move server)
+        std.sys.Net.send(client, asked)?
+        std.sys.Net.shutdown_write(client)?
+    }
+    visit(move server, mut disk)?
+    let said = rest(client)?
+    said.view_of()[GREETING_SIZE..said.len()].to_vec()
+}
+
+test "what is written can be read, by the next client too" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live } {
+        let disk = Memory.new(MIB)
+        let writes = hello()
+        ask(mut writes, 1, 4096, 3)
+        writes.push_bytes([1, 2, 3])
+        ask(mut writes, 3, 0, 0)
+        assert answers_to(mut disk, writes)?.len() == 2 * 16
+        let reads = hello()
+        ask(mut reads, 0, 4095, 5)
+        ask(mut reads, 2, 0, 0)
+        assert answers_to(mut disk, reads)?[16..21] == [0, 1, 2, 3, 0]
+    }
+}
+
+test "trimmed and zeroed bytes are gone" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live } {
+        let disk = Memory.new(MIB)
+        let asked = hello()
+        ask(mut asked, 1, 0, 4)
+        asked.push_bytes([1, 2, 3, 4])
+        ask(mut asked, 4, 1, 1)
+        ask(mut asked, 6, 2, 1)
+        ask(mut asked, 0, 0, 4)
+        let said = answers_to(mut disk, asked)?
+        assert said[said.len() - 4..said.len()] == [1, 0, 0, 4]
+    }
+}
+
+/// How many bytes come back to a new client that sends this and stops.
+priv fn bytes_back(path: str, sent: [u8]) -> u64 needs { Sockets } fails { std.sys.IoError } {
+    let client = std.sys.Unix.connect(path)?
+    defer std.sys.Net.close_quiet(move client)
+    std.sys.Net.send(client, sent)?
+    std.sys.Net.shutdown_write(client)?
+    rest(client)?.len()
+}
+
+priv fn is_taken(path: str) -> bool needs { Sockets, std.sys.Fs } {
+    let listener = open(path) catch { _ => return true }
+    std.sys.Net.close_quiet(move listener)
+    false
+}
+
+priv fn meet_clients(path: str) needs { Sockets, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    while !std.sys.Fs.exists(path)? { let _ = try std.tasks.sleep(std.time.millis(1)) }
+    assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+    assert bytes_back(path, [71, 69, 84, 32])? == 18
+    let flood = hello()
+    for _ in 0..64 { ask(mut flood, 0, 0, MIB) }
+    assert bytes_back(path, flood)? == GREETING_SIZE + 64 * (16 + MIB)
+    assert is_taken(path)
+}
+
+test "the server outlives bad clients, and its socket is private" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.new_in(SHORT, "r")?
+        defer std.r#test.TempDir.close(move folder)?
+        let path = std.path.join(folder.path(), "disk")
+        scope {
+            let server = fork { try serve(path, MIB) }
+            let outcome = try meet_clients(path)
+            std.tasks.Task.cancel(move server)
+            outcome?
+        }
+        assert !is_taken(path)
+        let file = std.path.join(folder.path(), "file")
+        std.sys.Fs.write(file, [1])?
+        assert is_taken(file) && std.sys.Fs.exists(file)?
+    }
+}
+
+/// Leaves a socket behind as a killed server does.
+priv fn abandon(path: str) needs { Sockets, std.sys.Fs } fails { std.sys.IoError } { std.sys.Net.close_quiet(open(path)?) }
+
+test "of two servers that find the same dead socket, one gets it" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.new_in(SHORT, "r")?
+        defer std.r#test.TempDir.close(move folder)?
+        for round in 0..20 {
+            let path = std.path.join(folder.path(), "disk$round")
+            abandon(path)?
+            let step = std.sync.Barrier.new(2)
+            scope {
+                let one = fork { gets(path, step) }
+                let other = fork { gets(path, step) }
+                assert std.tasks.Task.join_ok(move one) != std.tasks.Task.join_ok(move other)
+            }
+        }
+    }
+}
+
+/// Starts together with another, and keeps what it got until both are done.
+priv fn gets(path: str, step: std.sync.Barrier) -> bool needs { Sockets, std.sys.Fs } {
+    let _ = step.wait()
+    let listener = open(path) catch { _ => {
+        let _ = step.wait()
+        return false
+    } }
+    let _ = step.wait()
+    std.sys.Net.close_quiet(move listener)
+    true
+}
+
+test "a socket that may be alive stays" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs, std.sys.SystemEnv } {
+        let folder = std.r#test.TempDir.new_in(SHORT, "r")?
+        defer std.r#test.TempDir.close(move folder)?
+        let path = std.path.join(folder.path(), "disk")
+        std.sys.Net.close_quiet(std.sys.Unix.listen_with_mode(path, 1, 0)?)
+        let inode = std.sys.Fs.stat(path)?.inode
+        assert is_taken(path) && std.sys.Fs.stat(path)?.inode == inode
+    }
+}
