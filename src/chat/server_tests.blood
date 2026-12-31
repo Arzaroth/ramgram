@@ -1,0 +1,293 @@
+/// A pretend Telegram server for the tests, written from the protocol's description:
+/// https://core.telegram.org/mtproto/description
+namespace ramgram.chat
+
+const GUESTS: u64 = 6
+pub const CHANNEL_ID: i64 = 9
+pub const ACCESS_HASH: i64 = 90
+pub const CHANNEL: telegore.api.InputPeer = .Channel { channel_id: CHANNEL_ID, access_hash: ACCESS_HASH }
+
+const CONTAINER: u32 = 0x73f1f8dc
+const RESULT: u32 = 0xf35c6d01
+const FAILURE: u32 = 0x2144ca19
+const INTRODUCTION: u32 = 0xda9b0d0d
+pub const SAVE_PART: u32 = 0xb304a621
+pub const SEND_MEDIA: u32 = 0x0330e77f
+pub const GET_FILE: u32 = 0xbe5335be
+pub const GET_MESSAGES: u32 = 0xad8c9a23
+pub const GET_HISTORY: u32 = 0x4423e6c5
+pub const DELETE_MESSAGES: u32 = 0x84c1fd4e
+pub const CREATE_CHANNEL: u32 = 0x91006707
+pub const DELETE_CHANNEL: u32 = 0xc0111fe3
+pub const SEND_CODE: u32 = 0xa677244f
+pub const SIGN_IN: u32 = 0x8d52a951
+pub const GET_PASSWORD: u32 = 0x548a30f5
+pub const LOG_OUT: u32 = 0x3e72ba19
+
+/// What the server knows, and how it is told to misbehave.
+pub struct Hall {
+    parts: Map<i64, Vec<u8>>
+    /// The files by the number of their message.
+    files: Map<i32, Vec<u8>>
+    last: i32 = 1
+    /// Goes into every file reference. Those with another number have expired.
+    era: u8 = 1
+    /// The next call of a method gets this instead of an answer. With 0 it gets an empty answer.
+    refusals: Vec<(u32, i32, str)> = []
+    calls: Vec<u32> = []
+}
+
+pub fn new_hall() -> std.sync.Shared<std.sync.Mutex<Hall>> { std.sync.Shared.new_mutex<Hall>(Hall { parts: Map.new(), files: Map.new() }) }
+
+pub fn refuse(hall: std.sync.Shared<std.sync.Mutex<Hall>>, method: u32, code: i32, reason: str) { hall.with_mutex { mut h => h.refusals.push((method, code, reason.clone())) } }
+
+pub fn times(hall: std.sync.Shared<std.sync.Mutex<Hall>>, method: u32) -> u64 { hall.with_mutex { mut h => h.calls.filter { c => c == method }.len() } }
+
+pub fn stored(hall: std.sync.Shared<std.sync.Mutex<Hall>>) -> u64 { hall.with_mutex { mut h => h.files.len() } }
+
+/// Puts this many messages in the channel, as an earlier run could have.
+pub fn leave_behind(hall: std.sync.Shared<std.sync.Mutex<Hall>>, count: u64) {
+    hall.with_mutex { mut h => for _ in 0..count {
+        h.last += 1
+        h.files.insert(h.last, [1])
+    } }
+}
+
+pub fn known() -> telegore.Identity {
+    let key: [u8; 256] = [0; 256]
+    for i in 0..256 { key[i] = (i * 7 % 256).to_u8() }
+    telegore.Identity { dc: 2, testing: true, key: telegore.mtproto.AuthKey.new(key), salt: 5 }
+}
+
+pub fn options_at(port: u16) -> telegore.Options {
+    let mine = options(1)
+    mine.testing = true
+    mine.address = .Some(std.sys.SocketAddr.localhost(port))
+    mine.timeout_seconds = 2
+    mine.patience_seconds = 0
+    mine.reconnects = 1
+    mine
+}
+
+/// Listens on a port of its own.
+pub fn listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let port = std.sys.Net.local_port(listener) catch { e => {
+        std.sys.Net.close_quiet(move listener)
+        fail e
+    } }
+    (move listener, port)
+}
+
+/// Serves everyone who comes until it is cancelled.
+pub fn host(listener: std.os.Fd, hall: std.sync.Shared<std.sync.Mutex<Hall>>) needs { std.sys.Net, std.tasks.Tasks } {
+    std.tasks.for_n_unordered(GUESTS, GUESTS) { _ => loop {
+        let guest = std.sys.Net.accept(listener) catch { _ => return }
+        let _ = try attend(guest, hall)
+        std.sys.Net.close_quiet(move guest)
+    } }
+}
+
+priv struct Bye {}
+
+priv fn attend(guest: std.os.Fd, hall: std.sync.Shared<std.sync.Mutex<Hall>>) needs { std.sys.Net } fails { Bye } {
+    let key = known().key
+    let got = std.bytes.Bytes.new()
+    fill(guest, mut got, 4)?
+    got.consume(4)
+    let answers: i64 = 1_700_000_000 << 32 | 1
+    loop {
+        fill(guest, mut got, 4)?
+        let size = std.bytes.load_u32_le(got, 0).to_u64()
+        fill(guest, mut got, 4 + size)?
+        let plain = opened(key, got.view_of()[4..4 + size])
+        got.consume(4 + size)
+        let session = std.bytes.load_u64_le(plain, 8).to_i64()
+        for (id, call) in calls_in(plain) catch { _ => fail Bye {} } {
+            let reply = answer(call, hall) catch { _ => refusal(400, "MALFORMED") }
+            let body = std.bytes.Bytes.new()
+            body.push_u32_le(RESULT)
+            body.push_u64_le(id.to_u64())
+            body.push_bytes(reply)
+            answers += 4
+            let padding = Vec.filled<u8>(telegore.mtproto.padding_for(body.len()), 9)
+            let packet = telegore.mtproto.seal(key, .ToClient, 5, session, telegore.mtproto.Message { id: answers, sequence: 1, body }, padding)
+            let framed = std.bytes.Bytes.new()
+            framed.push_u32_le(packet.len().to_u32())
+            framed.push_bytes(packet)
+            std.sys.Net.send(guest, framed) catch { _ => fail Bye {} }
+        }
+    }
+}
+
+priv fn fill(guest: std.os.Fd, mut got: std.bytes.Bytes, size: u64) needs { std.sys.Net } fails { Bye } {
+    while got.len() < size {
+        if (std.sys.Net.recv(guest, mut got) catch { _ => fail Bye {} }) == 0 { fail Bye {} }
+    }
+}
+
+/// What a client sealed, from the salt on.
+priv fn opened(key: telegore.mtproto.AuthKey, packet: [u8]) -> Vec<u8> {
+    let secret = key.expose()
+    let a = std.crypto.Sha256.new()
+    a.update(packet[8..24])
+    a.update(secret[..36])
+    let first = a.finish()
+    let b = std.crypto.Sha256.new()
+    b.update(secret[40..76])
+    b.update(packet[8..24])
+    let second = b.finish()
+    let aes: [u8; 32] = [0; 32]
+    let iv: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        let is_middle = i >= 8 && i < 24
+        aes[i] = if is_middle { second[i] } else { first[i] }
+        iv[i] = if is_middle { first[i] } else { second[i] }
+    }
+    let plain = packet[24..].to_vec()
+    telegore.crypto.Aes256.new(aes).ige_decrypt(iv, mut plain)
+    plain
+}
+
+/// The calls in a packet. Acknowledgements have even sequence numbers.
+priv fn calls_in(plain: Vec<u8>) -> Vec<(i64, Vec<u8>)> fails { telegore.tl.Bad } {
+    let r = telegore.tl.Reader.new(plain)
+    let _ = r.take(16)?
+    let all: Vec<(i64, Vec<u8>)> = []
+    let count: u32 = 1
+    let is_inside = false
+    let seen: u32 = 0
+    while seen < count {
+        let id = r.i64()?
+        let sequence = r.i32()?
+        let length = r.u32()?.to_u64()
+        if !is_inside && length >= 8 && std.bytes.load_u32_le(plain, r.position()) == CONTAINER {
+            let _ = r.u32()?
+            count = r.u32()?
+            is_inside = true
+            continue
+        }
+        let body = r.take(length)?.to_vec()
+        if sequence % 2 != 0 { all.push((id, body)) }
+        seen += 1
+    }
+    all
+}
+
+priv fn refusal(code: i32, reason: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(FAILURE)
+    out.push_u32_le(code.to_u32())
+    telegore.tl.put_bytes(mut out, std.bytes.of_str(reason))
+    out.into_vec()
+}
+
+priv fn answer(call: Vec<u8>, hall: std.sync.Shared<std.sync.Mutex<Hall>>) -> Vec<u8> fails { telegore.tl.Bad } {
+    let r = telegore.tl.Reader.new(call)
+    let method = r.u32()?
+    if method == INTRODUCTION {
+        let _ = r.take(16)?
+        for _ in 0..6 { let _ = r.bytes()? }
+        method = r.u32()?
+    }
+    let rest = r.rest().to_vec()
+    hall.with_mutex { mut h => h.answer(method, rest)? }
+}
+
+priv fn Hall.answer(mut h: Hall, method: u32, call: Vec<u8>) -> Vec<u8> fails { telegore.tl.Bad } {
+    let r = telegore.tl.Reader.new(call)
+    h.calls.push(method)
+    for i in 0..h.refusals.len() {
+        let (unwanted, code, reason) = h.refusals[i].clone()
+        if unwanted != method { continue }
+        h.refusals = [h.refusals[k].clone() for k in 0..h.refusals.len() if k != i]
+        return if code == 0 { telling([], []) } else { refusal(code, reason) }
+    }
+    match method {
+        SAVE_PART => {
+            let file = r.i64()?
+            let part = r.i32()?
+            let bytes = r.bytes()?.to_vec()
+            let whole = if part == 0 { Vec.new<u8>() } else { h.parts.get_cloned(file) ?? [] }
+            whole.append_copy(bytes)
+            h.parts.insert(file, whole)
+            telegore.tl.encode(true)
+        }
+        SEND_MEDIA => {
+            let _ = r.u32()?
+            let _ = telegore.tl.Object.read<telegore.api.InputPeer>(mut r)?
+            let media = telegore.tl.Object.read<telegore.api.InputMedia>(mut r)?
+            let _ = r.bytes()?
+            let random_id = r.i64()?
+            let .UploadedDocument { file: .InputFile { id, .. }, .. } = media else { return refusal(400, "MEDIA_INVALID") }
+            h.last += 1
+            h.files.insert(h.last, h.parts.remove(id) ?? [])
+            telling([.MessageID { id: h.last, random_id }, .NewChannelMessage { message: h.message(h.last), pts: 1, pts_count: 1 }], [])
+        }
+        GET_FILE => h.part_of_file(mut r)?
+        GET_MESSAGES => {
+            let _ = telegore.tl.Object.read<telegore.api.InputChannel>(mut r)?
+            let found: Vec<telegore.api.Message> = []
+            for wanted in telegore.tl.read_vector<telegore.api.InputMessage>(mut r)? {
+                if wanted is .ID { id } && h.files.contains(id) { found.push(h.message(id)) }
+            }
+            listing(found)
+        }
+        GET_HISTORY => {
+            let _ = telegore.tl.Object.read<telegore.api.InputPeer>(mut r)?
+            let before = r.i32()?
+            let found: Vec<telegore.api.Message> = []
+            let id = if before == 0 { h.last } else { before - 1 }
+            while id > 1 && found.len() < 100 {
+                if h.files.contains(id) { found.push(h.message(id)) }
+                id -= 1
+            }
+            if id == 1 && found.len() < 100 { found.push(.Service { id: 1, peer_id: .Channel { channel_id: CHANNEL_ID }, date: 0, action: .ChannelCreate { title: "ramgram" } }) }
+            listing(found)
+        }
+        DELETE_MESSAGES => {
+            let _ = telegore.tl.Object.read<telegore.api.InputChannel>(mut r)?
+            for id in telegore.tl.read_vector<i32>(mut r)? { let _ = h.files.remove(id) }
+            telegore.tl.encode(telegore.api.messages.AffectedMessages { pts: 1, pts_count: 1 })
+        }
+        CREATE_CHANNEL => telling([], [.Channel { id: CHANNEL_ID, access_hash: .Some(ACCESS_HASH), title: "ramgram", photo: .Empty, date: 0 }])
+        DELETE_CHANNEL => {
+            h.files = Map.new()
+            telling([], [])
+        }
+        SEND_CODE => telegore.tl.encode(telegore.api.auth.SentCode.SentCode { type: .App { length: 5 }, phone_code_hash: "hash" })
+        SIGN_IN => telegore.tl.encode(telegore.api.auth.Authorization.Authorization { user: .Empty { id: 7 } })
+        GET_PASSWORD => telegore.tl.encode(telegore.api.account.Password { has_password: true, current_algo: .Some(.Unknown), srp_b: .Some([1]), srp_id: .Some(1), new_algo: .Unknown, new_secure_algo: .Unknown, secure_random: [] })
+        LOG_OUT => telegore.tl.encode(telegore.api.auth.LoggedOut {})
+        _ => refusal(400, "METHOD_UNKNOWN")
+    }
+}
+
+/// Holds a call to the rules for exact ranges.
+priv fn Hall.part_of_file(h: Hall, mut r: telegore.tl.Reader) -> Vec<u8> fails { telegore.tl.Bad } {
+    let is_precise = r.u32()? == 1
+    let place = telegore.tl.Object.read<telegore.api.InputFileLocation>(mut r)?
+    let offset = r.i64()?.to_u64()
+    let limit = r.i32()?.to_u64()
+    if !is_precise || limit == 0 || offset % 1024 != 0 || limit % 1024 != 0 || offset >> 20 != (offset + limit - 1) >> 20 { return refusal(400, "LIMIT_INVALID") }
+    let .DocumentFileLocation { id, file_reference, .. } = place else { return refusal(400, "LOCATION_INVALID") }
+    if file_reference != [h.era] { return refusal(400, "FILE_REFERENCE_EXPIRED") }
+    let .Some(bytes) = h.files.get_view(id.to_i32()) else { return refusal(400, "FILE_ID_INVALID") }
+    let from = std.num.min(offset, bytes.len())
+    let part = bytes.slice(from, std.num.min(from + limit, bytes.len()))
+    telegore.tl.encode(telegore.api.upload.File.File { type: .Unknown, mtime: 0, bytes: part })
+}
+
+priv fn Hall.message(h: Hall, id: i32) -> telegore.api.Message {
+    let size = if h.files.get_view(id) is .Some(bytes) { bytes.len().to_i64() } else { 0 }
+    let document: telegore.api.Document = .Document { id: id.to_i64(), access_hash: 8, file_reference: [h.era], date: 0, mime_type: "", size, dc_id: 2, attributes: [] }
+    .Message { id, peer_id: .Channel { channel_id: CHANNEL_ID }, date: 0, message: "", media: .Some(.Document { document: .Some(document) }) }
+}
+
+priv fn telling(updates: Vec<telegore.api.Update>, chats: Vec<telegore.api.Chat>) -> Vec<u8> {
+    telegore.tl.encode(telegore.api.Updates.Updates { updates: updates.clone(), users: [], chats: chats.clone(), date: 0, seq: 0 })
+}
+
+priv fn listing(messages: Vec<telegore.api.Message>) -> Vec<u8> {
+    telegore.tl.encode(telegore.api.messages.Messages.ChannelMessages { pts: 1, count: messages.len().to_i32(), messages: messages.clone(), topics: [], chats: [], users: [] })
+}

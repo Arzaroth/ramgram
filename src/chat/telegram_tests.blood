@@ -1,0 +1,133 @@
+namespace ramgram.chat
+
+priv const KIB: u64 = 1024
+
+priv fn noise(size: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(size)
+    for i in 0..size { out.push(((i * 31 + i / 251) % 256).to_u8()) }
+    out
+}
+
+test "a message can be read in parts until it is deleted" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let hall = new_hall()
+        defer std.sync.Shared.release_mutex(move hall)
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork { host(listener, hall) }
+            defer std.tasks.Task.cancel(move server)
+            provide { Chat.Telegram(options_at(port), known(), CHANNEL) } {
+                let all = noise(1200 * KIB)
+                let message = Chat.post(all)?
+                assert Chat.fetch(message, 5000, 4112)? == all[5000..9112].to_vec()
+                assert times(hall, GET_FILE) == 1
+                assert Chat.fetch(message, 1023 * KIB, 2 * KIB)? == all[1023 * KIB..1025 * KIB].to_vec()
+                assert times(hall, GET_FILE) == 3 && Chat.fetch(message, 0, all.len())? == all
+                refuse(hall, GET_FILE, 420, "FLOOD_WAIT_33")
+                refuse(hall, GET_FILE, 500, "BUSY")
+                assert (try Chat.fetch(message, 0, all.len())) == .Err(.TooSoon { wait: std.time.seconds(33) })
+                Chat.delete([message])?
+                assert stored(hall) == 0 && (try Chat.fetch(message, 0, 1)) == .Err(.Failed)
+            }
+        }
+    }
+}
+
+test "a file is found again when Telegram calls it something else" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let hall = new_hall()
+        defer std.sync.Shared.release_mutex(move hall)
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork { host(listener, hall) }
+            defer std.tasks.Task.cancel(move server)
+            provide { Chat.Telegram(options_at(port), known(), CHANNEL) } {
+                let message = Chat.post(noise(8 * KIB))?
+                hall.with_mutex { mut h => h.era += 1 }
+                for _ in 0..2 { assert Chat.fetch(message, 4096, 4096)? == noise(8 * KIB)[4096..].to_vec() }
+                assert times(hall, GET_MESSAGES) == 1
+                hall.with_mutex { mut h => {
+                    h.era += 1
+                    h.files = Map.new()
+                } }
+                assert (try Chat.fetch(message, 0, 1)) == .Err(.Failed)
+            }
+        }
+    }
+}
+
+test "only a refusal is final" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let hall = new_hall()
+        defer std.sync.Shared.release_mutex(move hall)
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork { host(listener, hall) }
+            defer std.tasks.Task.cancel(move server)
+            provide { Chat.Telegram(options_at(port), known(), CHANNEL) } {
+                let message = Chat.post([1, 2, 3])?
+                refuse(hall, SEND_MEDIA, 420, "FLOOD_WAIT_33")
+                assert (try Chat.post([1])) == .Err(.TooSoon { wait: std.time.seconds(33) })
+                refuse(hall, GET_FILE, 500, "WORKER_BUSY_TOO_LONG_RETRY")
+                assert (try Chat.fetch(message, 0, 1)) == .Err(.TooSoon { wait: TROUBLE }) && Chat.fetch(message, 1, 2)? == [2, 3]
+                refuse(hall, DELETE_MESSAGES, 400, "CHANNEL_PRIVATE")
+                assert (try Chat.delete([message])) == .Err(.Failed)
+                assert (try Chat.fetch(message, 0, 4)) == .Err(.Failed) && (try Chat.fetch(message, std.u64.MAX, 1)) == .Err(.Failed) && (try Chat.fetch(message, 1, std.u64.MAX)) == .Err(.Failed)
+                assert (try Chat.post([])) == .Err(.Failed)
+            }
+        }
+    }
+}
+
+priv fn comes_back(bytes: Vec<u8>) -> bool needs { Chat } { (try Chat.post(bytes)) is .Ok(message) && (try Chat.fetch(message, 0, bytes.len())) == .Ok(bytes.clone()) }
+
+test "several posts and fetches go on at once" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let hall = new_hall()
+        defer std.sync.Shared.release_mutex(move hall)
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork { host(listener, hall) }
+            defer std.tasks.Task.cancel(move server)
+            provide { Chat.Telegram(options_at(port), known(), CHANNEL) } {
+                assert std.tasks.for_n_bounded(4, 4) { i => comes_back(Vec.filled<u8>(10_000, i.to_u8())) } == [true, true, true, true]
+                assert stored(hall) == 4
+            }
+        }
+    }
+}
+
+test "what an earlier run left is deleted, page by page" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
+        let hall = new_hall()
+        defer std.sync.Shared.release_mutex(move hall)
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        leave_behind(hall, 230)
+        scope {
+            let server = fork { host(listener, hall) }
+            defer std.tasks.Task.cancel(move server)
+            let client = telegore.Client.connect(options_at(port), .Some(known()))?
+            defer telegore.Client.close(move client)
+            assert empty(mut client, CHANNEL)? == 230 && stored(hall) == 0 && empty(mut client, CHANNEL)? == 0
+            assert times(hall, DELETE_MESSAGES) == 3
+        }
+    }
+}
+
+test "without a connection the chat asks for patience" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null } {
+        let (listener, port) = listen()?
+        std.sys.Net.close_quiet(move listener)
+        provide { Chat.Telegram(options_at(port), known(), CHANNEL) } { assert (try Chat.post([1])) == .Err(.TooSoon { wait: TROUBLE }) }
+    }
+}
+
+test "errors are told in words" {
+    assert said(.Refused { code: 400, reason: "CHANNEL_PRIVATE" }) == "Telegram refused: CHANNEL_PRIVATE (400)"
+    assert said(.TimedOut).contains("in time") && said(.Link { cause: .Closed }).contains("broke") && said(.NoRandomness).contains("NoRandomness")
+}
