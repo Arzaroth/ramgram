@@ -71,6 +71,7 @@ def main():
     options = argparse.ArgumentParser(description=__doc__)
     options.add_argument("--ram", type=int, default=256, help="MB of real memory (default: 256)")
     options.add_argument("--swap", default="4G", help="size of the disk to swap on (default: 4G)")
+    options.add_argument("--telegram", action="store_true", help="swap on the account that `ramgram login` made")
     options.add_argument("--shell", action="store_true", help="give me a shell instead of the benchmark")
     options.add_argument("--server", type=Path, help="a ramgram to use instead of building one")
     options.add_argument("--kernel", default=f"/usr/lib/modules/{os.uname().release}/vmlinuz")
@@ -85,7 +86,7 @@ def main():
         if not asked.server:
             build = ["mise", "x", "--", "blood", "build", "ramgram.main", "-o", server]
             subprocess.run(build, cwd=HERE.parent, check=True, stdout=subprocess.DEVNULL)
-        with subprocess.Popen([server, "serve", socket, "--size", asked.swap]) as serving:
+        with subprocess.Popen([server, "serve", socket, "--size", asked.swap, *(["--telegram"] if asked.telegram else [])]) as serving:
             try:
                 while not socket.exists():
                     if serving.poll() is not None:
