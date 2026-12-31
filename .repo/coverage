@@ -18,18 +18,23 @@ from pathlib import Path
 
 FLOOR = 0.98
 PACKAGES = {
-    "ramgram": (Path("."), "src", []),
+    "ramgram": (Path("."), "src", ["std.sys.Env", "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.sys.Unix"]),
 }
 TEST = re.compile(r'^test "(.*)" \{$')
 FUNCTION = re.compile(r"^(\s*)(?:pub |priv )?fn .*\{")
 CLAUSE = re.compile(r"\b(?:needs|fails|from) \{[^}]*\}")
 PER_PART = 60
+TASKS = "std.tasks.Tasks"
 
 
 def run(*command, cwd):
     result = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
     if result.returncode:
         sys.exit(f"coverage: {' '.join(map(str, command[:4]))} failed\n{(result.stdout + result.stderr)[-4000:]}")
+
+
+def needing(services):
+    return f"needs {{ {', '.join(services)} }}"
 
 
 def as_functions(path, checks, needs):
@@ -53,15 +58,15 @@ def as_functions(path, checks, needs):
     path.write_text("\n".join(lines))
 
 
-def program(package, checks, needs):
+def program(package, checks, services):
     """In parts, for one function calling thousands of others is slow to compile."""
     parts = [checks[at : at + PER_PART] for at in range(0, len(checks), PER_PART)]
     text = [f"namespace {package}.covered"]
     text += ["pub fn can_fail(now: bool) fails { std.NotFound } { if now { fail std.NotFound {} } }"]
-    text += [f"pub fn main() -> u8 {needs} {{"]
-    text += [f"    part_{number}()" for number in range(len(parts))] + ["    0", "}"]
+    text += [f"pub fn main() -> u8 {needing(services)} {{", "    provide { std.tasks.PoolTasks } {"]
+    text += [f"        part_{number}()" for number in range(len(parts))] + ["    }", "    0", "}"]
     for number, part in enumerate(parts):
-        text += [f"priv fn part_{number}() {needs} {{", *(f"    {check}()" for check in part), "}"]
+        text += [f"priv fn part_{number}() {needing([*services, TASKS])} {{", *(f"    {check}()" for check in part), "}"]
     return "\n".join(text) + "\n"
 
 
@@ -75,7 +80,6 @@ def measure(package, folder, sources, services, work):
     (tree / "package.blood").write_text(manifest)
     (tree / "workspace.blood").write_text(re.sub(r"members: .*", 'members: ["."]', (folder / "workspace.blood").read_text()))
     checks = []
-    needs = f"needs {{ {', '.join(f'std.sys.{name}' for name in services)} }}" if services else ""
     for source in sorted((folder / sources).rglob("*.blood")):
         copy = tree / source.relative_to(folder)
         if source.name in ("package.blood", "workspace.blood"):
@@ -85,8 +89,8 @@ def measure(package, folder, sources, services, work):
             copy = copy.with_name(source.name.replace("_tests.", "_checks."))  # Builds leave tests out.
         shutil.copy(source, copy)
         if is_test:
-            as_functions(copy, checks, needs)
-    (tree / "covered.blood").write_text(program(package, checks, needs))
+            as_functions(copy, checks, needing([*services, TASKS]))
+    (tree / "covered.blood").write_text(program(package, checks, services))
     run("blood", "build", f"{package}.covered.main", "--dev", "--symbols", "-o", "covered", cwd=tree)
     run("kcov", f"--include-path={tree.resolve()}", "report", "./covered", cwd=tree)
     hits = defaultdict(lambda: defaultdict(int))
