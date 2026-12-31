@@ -40,7 +40,9 @@ follow the [glossary](brain/glossary.md), and the reasons are in the
       _Decided: [in a file that only you can read](brain/decisions/DEC-20261231-f2bbea-account-file.md)._
 - [x] Empty the channel at the start, and delete messages whose pages are gone.
 - [x] Wait out the flood waits, and read a page without fetching its whole message.
-- [ ] Measure a real account, and make the pretend one behave like it.
+- [x] Measure a real account, and make the pretend one behave like it.
+      _Found: faster than guessed. See [the numbers](brain/features/telegram.md)._
+- [ ] Find out what happens after 40 messages in a row.
 
 ## Later
 

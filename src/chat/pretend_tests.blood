@@ -18,11 +18,11 @@ test "messages can be read in parts until they are deleted" {
 test "answers and bytes take their time" {
     provide { std.sys.Clock.Test, Chat.Pretend(USUAL) } {
         let message = Chat.post(Vec.filled<u8>(2_000_000, 1))?
-        assert std.sys.Clock.now() == 504_000_000
+        assert std.sys.Clock.now() == 182_000_000
         let _ = Chat.fetch(message, 0, 1_000_000)?
-        assert std.sys.Clock.now() == 756_000_000
+        assert std.sys.Clock.now() == 273_000_000
         Chat.delete([message])?
-        assert std.sys.Clock.now() == 808_000_000
+        assert std.sys.Clock.now() == 321_000_000
     }
 }
 

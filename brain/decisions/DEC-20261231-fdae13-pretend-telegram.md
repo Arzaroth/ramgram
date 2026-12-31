@@ -8,7 +8,7 @@
 
 **When** 2026-12-31
 
-**What** What keeps the messages is a service with three calls: post, fetch and delete. Unless someone asks for [the real one](DEC-20261231-d5ceb3-real-telegram-chat.md), it is a pretend Telegram that keeps them in the memory of ramgram. An answer takes 52 ms, everything shares a line of 5 MB/s, and after 20 posts in a row only one a second is let through. Tests about something else turn all that off. The program says that it is pretending.
+**What** What keeps the messages is a service with three calls: post, fetch and delete. Unless someone asks for [the real one](DEC-20261231-d5ceb3-real-telegram-chat.md), it is a pretend Telegram that keeps them in the memory of ramgram. An answer takes 48 ms, everything shares a line of 23 MB/s, and after 40 posts in a row only one a second is let through. Tests about something else turn all that off. The program says that it is pretending.
 
 **Why** Without the delays, a benchmark would measure the memory of the host. Trying things out must not cost anyone their account.
 
@@ -16,6 +16,6 @@
 
 **Tests** `src/chat/pretend_tests.blood` checks each delay and the limit with a clock of its own.
 
-**Evidence** 22 ms of the 52 were measured as the round trip to a Telegram data centre, the rest is a guess at the work done there. The speed and the sending limit are guesses.
+**Evidence** Measured with `bench/telegram.blood` on one real account on 2026-12-31. 40 packs went up in 3.6 seconds without a wait, and a window came back in about 50 ms. What happens after 40 posts was not tried, so the pace is still a guess.
 
-**Revisit** When the real Telegram was tried and the guesses can be replaced.
+**Revisit** When an account runs into the sending limit, or gets very different speeds.

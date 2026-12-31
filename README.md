@@ -53,8 +53,9 @@ guest/boot --telegram
 that file like a password. `logout` deletes the channel and signs out. [More about
 it](brain/features/telegram.md).
 
-With the pretend Telegram, the guest's Python, swapped out completely, comes back and answers 2+2 in
-about 2.4 seconds. [More about the guest](brain/features/guest.md).
+On a real account, the guest's Python was swapped out completely, came back and answered 2+2 in 1.5
+seconds. [All the numbers](brain/features/telegram.md), and [more about the
+guest](brain/features/guest.md).
 
 ## Should I use it?
 

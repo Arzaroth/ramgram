@@ -12,8 +12,8 @@ pub struct Weather {
     burst: u64
 }
 
-/// The answer time was measured. The rest is a guess at what one account gets.
-pub const USUAL: Weather = Weather { trip: std.time.millis(52), megabyte: std.time.millis(200), pace: std.time.seconds(1), burst: 20 }
+/// What one account got. It posted 40 messages in a row, and the pace after that is a guess.
+pub const USUAL: Weather = Weather { trip: std.time.millis(48), megabyte: std.time.millis(43), pace: std.time.seconds(1), burst: 40 }
 /// For tests that are about something else.
 pub const CALM: Weather = Weather { trip: std.time.millis(0), megabyte: std.time.millis(0), pace: std.time.millis(0), burst: 1 }
 

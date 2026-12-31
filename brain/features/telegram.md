@@ -13,7 +13,10 @@ code that Telegram sends you, and your password if you have one. Then it makes a
 called ramgram. [One file](../decisions/DEC-20261231-f2bbea-account-file.md) holds the sign-in and
 the channel:
 `$XDG_DATA_HOME/ramgram/account`, usually `~/.local/share/ramgram/account`. Whoever can read it has
-your account.
+your account, so `login` refuses a folder that others can write to.
+
+If the session was ended elsewhere, `logout` can only delete the file. It tells you to delete the
+channel yourself.
 
 `serve --telegram` first deletes what an earlier run left in the channel, since nobody has the key
 to it any more. Only one ramgram at a time can use the account.
@@ -37,8 +40,30 @@ There is one account and no way around its limits.
 ## How fast is it?
 
 `mise x -- blood run bench.telegram.main` posts 40 packs of random bytes to the channel, fetches
-parts of them and deletes them. Run it by hand and not often, for it uses up what your account may
-send. Nothing in the tests or in CI talks to Telegram.
+parts of them and deletes them. One account got this on 2026-12-31:
+
+| What | Result |
+| --- | --- |
+| 40 posts of 2 MB, 4 at a time | 3.6 s, 23 MB/s |
+| one window of 129 KiB | 52 ms |
+| 48 windows, 8 at a time | 0.36 s, 17.5 MB/s |
+| deleting 40 messages | 0.13 s |
+| waits that Telegram asked for | none |
+
+Nobody knows yet what happens after 40 posts in a row. Run it by hand and not often, for it uses up
+what your account may send.
+
+`guest/boot --telegram` ran on the same account. The guest had 256 MB of RAM and 4 GB of swap:
+
+| What | Real | Pretend |
+| --- | --- | --- |
+| Python answers 2+2 after being swapped out | 1.47 s | 1.47 s |
+| 64 MiB pushed out | 27.6 MiB/s | 28.1 MiB/s |
+| 50 random pages | 4.1 s, worst 209 ms | 2.5 s, worst 54 ms |
+| 2000 pages in order | 4.8 s | 3.4 s |
+| damaged pages | 0 | 0 |
+
+The real one is less even, so its worst page is slower. Nothing in the tests or in CI talks to Telegram.
 
 ## Sources
 
