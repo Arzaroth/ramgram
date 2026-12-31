@@ -48,29 +48,35 @@ test "what is written can be read, by the next client too" {
     provide { std.sys.Unix.Live, std.sys.Net.Live } {
         let disk = Memory.new(MIB)
         let writes = hello()
-        ask(mut writes, 1, 4096, 3)
-        writes.push_bytes([1, 2, 3])
+        ask(mut writes, 1, 4096, 4096)
+        writes.push_bytes(Vec.filled<u8>(4096, 7))
         ask(mut writes, 3, 0, 0)
         assert answers_to(mut disk, writes)?.len() == 2 * 16
         let reads = hello()
-        ask(mut reads, 0, 4095, 5)
+        ask(mut reads, 0, 0, 3 * 4096)
         ask(mut reads, 2, 0, 0)
-        assert answers_to(mut disk, reads)?[16..21] == [0, 1, 2, 3, 0]
+        assert firsts(answers_to(mut disk, reads)?) == [0, 7, 0]
     }
 }
 
-test "trimmed and zeroed bytes are gone" {
+test "trimmed and zeroed pages are gone" {
     provide { std.sys.Unix.Live, std.sys.Net.Live } {
         let disk = Memory.new(MIB)
         let asked = hello()
-        ask(mut asked, 1, 0, 4)
-        asked.push_bytes([1, 2, 3, 4])
-        ask(mut asked, 4, 1, 1)
-        ask(mut asked, 6, 2, 1)
-        ask(mut asked, 0, 0, 4)
-        let said = answers_to(mut disk, asked)?
-        assert said[said.len() - 4..said.len()] == [1, 0, 0, 4]
+        ask(mut asked, 1, 0, 4 * 4096)
+        asked.push_bytes(Vec.filled<u8>(4 * 4096, 7))
+        ask(mut asked, 4, 4096, 4096)
+        ask(mut asked, 6, 8192, 4096)
+        ask(mut asked, 0, 0, 4 * 4096)
+        assert firsts(answers_to(mut disk, asked)?[3 * 16..]) == [7, 0, 0, 7]
     }
+}
+
+/// The first byte of each page in the reply to a read.
+priv fn firsts(reply: [u8]) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for page in 0..(reply.len() - 16) / 4096 { bytes.push(reply[16 + page * 4096]) }
+    bytes
 }
 
 /// How many bytes come back to a new client that sends this and stops.

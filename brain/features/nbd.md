@@ -13,7 +13,7 @@ NBD is the protocol QEMU and the Linux kernel use for a disk that is somewhere e
 
 | Refused with | When |
 | --- | --- |
-| `EINVAL` | an unknown command or flag, a read of more than 32 MiB, a read or trim outside the device |
+| `EINVAL` | an unknown command or flag, a read of more than 32 MiB, [part of a page](../decisions/DEC-20261231-6ffe4f-whole-pages.md), a read or trim outside the device |
 | `ENOSPC` | a write or zeroes outside the device |
 | `EIO` | the store failed |
 
