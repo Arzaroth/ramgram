@@ -24,10 +24,13 @@ follow the [glossary](brain/glossary.md), and the reasons are in the
 
 ## 2 - A guest that swaps
 
-- [ ] A small Alpine guest for QEMU, built with Docker.
-- [ ] A benchmark: fill the guest's memory, swap it out, ask for an answer.
-- [ ] Measure how much RAM the guest needs to have more RAM. Its kernel keeps a table for
+- [x] A small Alpine guest for QEMU, built with Docker.
+      _Decided: [with the kernel of the host](brain/decisions/DEC-20261231-9b368b-guest-on-host-kernel.md)._
+- [x] A benchmark: fill the guest's memory, swap it out, ask for an answer.
+- [x] Measure how much RAM the guest needs to have more RAM. Its kernel keeps a table for
       the swap space, so a first small one may have to make room for a huge one.
+      _Found: 196 MiB for 8 TiB, and a first one does not help. See
+      [the guest](brain/features/guest.md)._
 
 ## 3 - The real Telegram
 

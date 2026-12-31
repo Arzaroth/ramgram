@@ -36,6 +36,15 @@ mise x -- blood build ramgram.main -o ramgram
 nbdinfo 'nbd+unix:///?socket=/tmp/disk.sock'
 ```
 
+With QEMU, KVM and Docker, watch a virtual machine swap on it:
+
+```sh
+guest/boot --ram 512 --swap 8T
+```
+
+Its Python, swapped out completely, comes back and answers 2+2 in about 2.4 seconds.
+[More about the guest](brain/features/guest.md).
+
 ## Should I use it?
 
 No. It is a joke that is meant to work. Your account has sending limits, the channel can

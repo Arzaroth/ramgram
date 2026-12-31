@@ -1,0 +1,28 @@
+#!/bin/sh
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin HOME=/root TERM=linux PYTHONDONTWRITEBYTECODE=1
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t cgroup2 cgroup /sys/fs/cgroup
+mount -t tmpfs tmp /tmp
+echo +memory > /sys/fs/cgroup/cgroup.subtree_control
+for word in $(cat /proc/cmdline); do
+	case $word in
+	ramgram.swaponly) only=1 ;;
+	ramgram.shell) shell=1 ;;
+	esac
+done
+mkswap /dev/vdb > /dev/null
+available() { sed -n 's/^MemAvailable: *\([0-9]*\) kB/\1/p' /proc/meminfo; }
+before=$(available)
+if ! swapon --discard /dev/vdb; then
+	echo "the guest cannot use this much swap"
+	[ "$shell" ] || only=1
+fi
+echo "the swap space takes $(((before - $(available)) / 1024)) MiB of RAM"
+echo
+free -h
+echo
+if [ "$only" ]; then :; elif [ "$shell" ]; then setsid -c sh; else python3 /ramgram/bench.py; fi
+sync
+echo o > /proc/sysrq-trigger
+sleep 60

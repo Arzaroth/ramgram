@@ -8,6 +8,8 @@ const DELETE_MAX: u64 = 100
 /// How many packs of old pages are not worth a repack.
 const SPARE: u64 = 16
 const WAITING_MAX: u64 = 1 << 26
+/// How many windows stay in memory, 8 MiB in all.
+const WINDOWS_MAX: u64 = 64
 
 /// Something to do for the store, or to tell the client.
 @derive(Show, Eq)
@@ -37,15 +39,25 @@ priv struct Reading {
     failed: bool
 }
 
+/// A page that a reading wants from a window.
 @derive(Copy)
-priv enum Goal {
-    Read { reading: u64, at: u64 }
-    Repack
+priv struct Want {
+    reading: u64
+    at: u64
+    slot: u64
+}
+
+/// Neighbours in a pack, which are fetched together and kept for a while.
+priv struct Window {
+    /// Nothing until they arrive.
+    bytes: std.bytes.Bytes
+    wants: Vec<Want>
+    used: u64
 }
 
 @derive(Copy)
 priv struct Fetch {
-    goal: Goal
+    is_repack: bool
     pack: u64
     slot: u64
     count: u64
@@ -73,6 +85,10 @@ pub struct Store {
     priv waiting: u64
     priv readings: Map<u64, Reading>
     priv fetches: Map<u64, Fetch>
+    priv windows: Map<u64, Window>
+    /// The windows that have arrived.
+    priv open: Vec<u64>
+    priv reads: u64
     priv tickets: u64
     priv steps: std.VecDeque<Step>
     /// Goes up when a client leaves, so that its answers do not reach the next one.
@@ -103,6 +119,9 @@ pub fn Store.new(size: u64, key: [u8]) -> Store fails { std.crypto.AeadError } {
         waiting: 0
         readings: Map.new()
         fetches: Map.new()
+        windows: Map.new()
+        open: []
+        reads: 0
         tickets: 0
         steps: std.VecDeque.new()
         visit: 0
@@ -213,35 +232,57 @@ pub fn Store.unfetched(mut s: Store, ticket: u64) {
 
 pub fn Store.deleted(mut s: Store) { s.is_deleting = false }
 
+priv fn window_of(pack: u64, slot: u64) -> u64 { pack * (SLOTS / WINDOW + 1) + slot / WINDOW }
+
 priv fn Store.read(mut s: Store, cookie: u64, offset: u64, length: u64) {
     let data = Vec.filled<u8>(length, 0)
-    let runs: Vec<Fetch> = []
     let reading = s.tickets
-    for i in 0..length / PAGE {
-        let .Some(place) = s.index.find(offset / PAGE + i) else { continue }
-        if !s.packs[place.pack].is_kept() {
-            let there = data.items.slice_mut(i * PAGE, (i + 1) * PAGE)
-            std.slice.copy_bytes(mut there, s.packs[place.pack].slot(place.slot))
-            continue
-        }
-        if runs.len() > 0 && continues(runs[runs.len() - 1], place, i) {
-            runs[runs.len() - 1].count += 1
-        } else {
-            runs.push(Fetch { goal: .Read { reading, at: i }, pack: place.pack, slot: place.slot, count: 1 })
-        }
-    }
-    if runs.is_empty() {
-        s.steps.push_back(.Answer { cookie, data })
-        return
-    }
     s.tickets += 1
-    s.readings.insert(reading, Reading { visit: s.visit, cookie, data, left: runs.len(), failed: false })
-    for run in runs { s.steps.push_back(s.fetch(run)) }
+    s.reads += 1
+    let left: u64 = 0
+    for at in 0..length / PAGE {
+        let .Some(place) = s.index.find(offset / PAGE + at) else { continue }
+        if !s.packs[place.pack].is_kept() {
+            copy_page(mut data, at, s.packs[place.pack].bytes, place.slot)
+        } else if !s.copy_kept(mut data, at, place) {
+            s.want(Want { reading, at, slot: place.slot }, place.pack)
+            left += 1
+        }
+    }
+    if left == 0 {
+        s.steps.push_back(.Answer { cookie, data })
+    } else {
+        s.readings.insert(reading, Reading { visit: s.visit, cookie, data, left, failed: false })
+    }
 }
 
-/// Whether a page of a request comes right after those that `run` gets.
-priv fn continues(run: Fetch, place: Place, i: u64) -> bool {
-    run.pack == place.pack && run.slot + run.count == place.slot && (run.goal is .Read { at, .. } && at + run.count == i)
+priv fn copy_page(mut into: Vec<u8>, at: u64, from: [u8], slot: u64) {
+    let there = into.items.slice_mut(at * PAGE, (at + 1) * PAGE)
+    let _ = std.slice.copy_bytes(mut there, from[slot * PAGE..(slot + 1) * PAGE])
+}
+
+/// Whether the page was in a window that is still here.
+priv fn Store.copy_kept(mut s: Store, mut into: Vec<u8>, at: u64, place: Place) -> bool {
+    let key = window_of(place.pack, place.slot)
+    let .Some(window) = s.windows.get_view(key) else { return false }
+    if window.bytes.is_empty() { return false }
+    copy_page(mut into, at, window.bytes, place.slot % WINDOW)
+    let now = s.reads
+    let _ = s.windows.modify(key) { mut w => w.used = now }
+    true
+}
+
+/// Fetches the window with this page, unless it is on its way already.
+priv fn Store.want(mut s: Store, want: Want, pack: u64) {
+    let key = window_of(pack, want.slot)
+    if s.windows.index_of_opt(key) is .Some(found) {
+        let windows = s.windows.values_view_mut()
+        windows[found].wants.push(want)
+        return
+    }
+    s.windows.insert(key, Window { bytes: std.bytes.Bytes.new(), wants: [want], used: s.reads })
+    let slot = want.slot / WINDOW * WINDOW
+    s.steps.push_back(s.fetch(Fetch { is_repack: false, pack, slot, count: std.num.min(WINDOW, SLOTS - slot) }))
 }
 
 priv fn Store.fetch(mut s: Store, fetch: Fetch) -> Step {
@@ -253,43 +294,62 @@ priv fn Store.fetch(mut s: Store, fetch: Fetch) -> Step {
 }
 
 /// Uses what a fetch brought, or nothing if it failed.
-priv fn Store.land(mut s: Store, fetch: Fetch, plain: Option<std.bytes.Bytes>) {
-    match fetch.goal {
-        .Read { reading, at } => {
-            let .Some(r) = s.readings.remove(reading) else { return }
-            if plain is .Some(bytes) {
-                let there = r.data.items.slice_mut(at * PAGE, (at + fetch.count) * PAGE)
-                std.slice.copy_bytes(mut there, bytes)
-            } else {
-                r.failed = true
-            }
-            r.left -= 1
-            if r.left > 0 {
-                s.readings.insert(reading, r)
-            } else if r.visit != s.visit {
-                s.waiting -= r.data.len()
-            } else if r.failed {
-                s.waiting -= r.data.len()
-                s.steps.push_back(.Refuse { cookie: r.cookie, why: .Io })
-            } else {
-                s.steps.push_back(.Answer { cookie: r.cookie, data: r.data })
-            }
-        }
-        .Repack => {
-            s.is_repacking = false
-            if plain is .Some(bytes) {
-                for i in 0..fetch.count {
-                    if s.held < HELD_MAX && s.is_live(fetch.pack, fetch.slot + i) {
-                        s.keep(s.packs[fetch.pack].pages[fetch.slot + i], bytes.view_of()[i * PAGE..(i + 1) * PAGE])
-                    }
-                }
-            } else {
-                s.packs[fetch.pack].unreadable = true
-            }
-        }
-    }
+priv fn Store.land(mut s: Store, fetch: Fetch, move plain: Option<std.bytes.Bytes>) {
+    if fetch.is_repack { s.move_pages(fetch, plain) } else { s.open_window(fetch, move plain) }
     s.packs[fetch.pack].readers -= 1
     s.retire(fetch.pack)
+}
+
+priv fn Store.move_pages(mut s: Store, fetch: Fetch, plain: Option<std.bytes.Bytes>) {
+    s.is_repacking = false
+    let .Some(bytes) = plain else {
+        s.packs[fetch.pack].unreadable = true
+        return
+    }
+    for i in 0..fetch.count {
+        if s.held < HELD_MAX && s.is_live(fetch.pack, fetch.slot + i) {
+            s.keep(s.packs[fetch.pack].pages[fetch.slot + i], bytes.view_of()[i * PAGE..(i + 1) * PAGE])
+        }
+    }
+}
+
+priv fn Store.open_window(mut s: Store, fetch: Fetch, move plain: Option<std.bytes.Bytes>) {
+    let key = window_of(fetch.pack, fetch.slot)
+    let .Some(window) = s.windows.remove(key) else { return }
+    for want in window.wants { s.fulfil(want, plain) }
+    let .Some(bytes) = move plain else { return }
+    s.windows.insert(key, Window { bytes, wants: [], used: s.reads })
+    s.open.push(key)
+    if s.open.len() > WINDOWS_MAX { s.close_window() }
+}
+
+priv fn Store.fulfil(mut s: Store, want: Want, plain: Option<std.bytes.Bytes>) {
+    let .Some(r) = s.readings.remove(want.reading) else { return }
+    if plain is .Some(bytes) { copy_page(mut r.data, want.at, bytes, want.slot % WINDOW) } else { r.failed = true }
+    r.left -= 1
+    if r.left > 0 {
+        s.readings.insert(want.reading, r)
+    } else if r.visit != s.visit {
+        s.waiting -= r.data.len()
+    } else if r.failed {
+        s.waiting -= r.data.len()
+        s.steps.push_back(.Refuse { cookie: r.cookie, why: .Io })
+    } else {
+        s.steps.push_back(.Answer { cookie: r.cookie, data: r.data })
+    }
+}
+
+/// Lets go of the window that was not used for the longest time.
+priv fn Store.close_window(mut s: Store) {
+    let oldest: Option<(u64, u64)> = .None
+    for key in s.open {
+        let .Some(window) = s.windows.get_view(key) else { continue }
+        if oldest is .Some((_, used)) && used <= window.used { continue }
+        oldest = .Some((key, window.used))
+    }
+    let .Some((unused, _)) = oldest else { return }
+    let _ = s.windows.remove(unused)
+    s.open.retain { key => key != unused }
 }
 
 /// Writes what there is room for.
@@ -366,6 +426,8 @@ priv fn Store.retire(mut s: Store, pack: u64) {
     s.packs[pack].stage = .Filling
     s.packs[pack].bytes = []
     s.packs[pack].pages = []
+    for i in 0..SLOTS / WINDOW + 1 { let _ = s.windows.remove(window_of(pack, i * WINDOW)) }
+    s.open.retain { key => key / (SLOTS / WINDOW + 1) != pack }
     s.unused.push(pack)
 }
 
@@ -388,5 +450,5 @@ priv fn Store.repack(mut s: Store) -> Option<Step> {
     let last = SLOTS - 1
     while !s.is_live(pack, last) { last -= 1 }
     s.is_repacking = true
-    .Some(s.fetch(Fetch { goal: .Repack, pack, slot: first, count: last - first + 1 }))
+    .Some(s.fetch(Fetch { is_repack: true, pack, slot: first, count: last - first + 1 }))
 }
