@@ -1,0 +1,176 @@
+namespace ramgram.chat
+
+/// Telegram serves part of a file from within one of its megabytes, in whole kilobytes.
+const STRETCH: u64 = 1 << 20
+const GRAIN: u64 = 1024
+/// How long to leave Telegram alone when it has trouble or cannot be reached.
+const TROUBLE: std.time.Duration = std.time.seconds(1)
+const NAME: str = "ramgram"
+
+/// How ramgram introduces itself and how much it puts up with. A short wait costs less than
+/// sending two megabytes again.
+pub fn options(api_id: i32) -> telegore.Options { telegore.Options { api_id, device: NAME, version: "0.1.0", patience_seconds: 20, quiet_seconds: 15 } }
+
+/// A private channel of one account. Every task that is busy with it has its own connection, for
+/// a client serves one at a time.
+pub layer Chat.Telegram(options: telegore.Options, who: telegore.Identity, channel: telegore.api.InputPeer): Chat needs { telegore.Network, std.sys.Stdio } {
+    let idle: std.sync.Channel<telegore.Client> = std.sync.Channel.unbounded<telegore.Client>()
+    defer hang_up(move idle)
+    let places: std.sync.Shared<std.sync.Mutex<Map<u64, telegore.RemoteFile>>> = std.sync.Shared.new_mutex<Map<u64, telegore.RemoteFile>>(Map.new())
+
+    fn post(bytes: [u8]) -> u64 fails { ChatError } {
+        let client = connected(idle, options, who)?
+        match try keep(mut client, channel, bytes) {
+            .Ok((message, file)) => {
+                rest(idle, move client)
+                places.with_mutex { mut p => p.insert(message, file.clone()) }
+                message
+            }
+            .Err(e) => fail give_up(move client, e)
+        }
+    }
+
+    fn fetch(message: u64, offset: u64, length: u64) -> Vec<u8> fails { ChatError } {
+        let .Some(known) = places.with_mutex { mut p => p.get_cloned(message) } else { fail .Failed }
+        let size = known.size ?? 0
+        if offset > size || length > size - offset { fail .Failed }
+        let file = known.clone()
+        let client = connected(idle, options, who)?
+        match try read(mut client, mut file, offset, length) {
+            .Ok(bytes) => {
+                rest(idle, move client)
+                if file != known { places.with_mutex { mut p => if p.get_cloned(message) == .Some(known.clone()) { p.insert(message, file.clone()) } } }
+                bytes.clone()
+            }
+            .Err(e) => fail give_up(move client, e)
+        }
+    }
+
+    fn delete(messages: [u64]) fails { ChatError } {
+        let client = connected(idle, options, who)?
+        match try client.delete(channel, [m.to_i32() for m in messages], true) {
+            .Ok(_) => {
+                rest(idle, move client)
+                places.with_mutex { mut p => for m in messages { let _ = p.remove(m) } }
+            }
+            .Err(e) => fail give_up(move client, e)
+        }
+    }
+}
+
+priv fn hang_up(move idle: std.sync.Channel<telegore.Client>) needs { telegore.Network } {
+    std.sync.Channel.close_drain(move idle) { move c => telegore.Client.close(move c) }
+}
+
+/// A connection that nobody uses, or a new one.
+priv fn connected(idle: std.sync.Channel<telegore.Client>, options: telegore.Options, who: telegore.Identity) -> telegore.Client needs { telegore.Network, std.sys.Stdio } fails { ChatError } {
+    if idle.try_recv() is .Ok(client) { return client }
+    telegore.Client.connect(options, .Some(who.clone())) catch { e => fail verdict(e) }
+}
+
+priv fn rest(idle: std.sync.Channel<telegore.Client>, move client: telegore.Client) needs { telegore.Network } {
+    match idle.send(move client) {
+        .Ok(_) => {}
+        .Err(.Closed { item }) | .Err(.Full { item }) => telegore.Client.close(move item)
+    }
+}
+
+/// Answers to other calls may still be on their way to this client, so it is not used again.
+priv fn give_up(move client: telegore.Client, e: telegore.Error) -> ChatError needs { telegore.Network, std.sys.Stdio } {
+    telegore.Client.close(move client)
+    verdict(e)
+}
+
+/// What a failure means for whoever waits. Trouble on the way passes, and only a refusal is final.
+priv fn verdict(e: telegore.Error) -> ChatError needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ramgram: ${said(e)}")
+    match e {
+        .Refused { code, reason } => {
+            if telegore.mtproto.wait_of(code, reason) is .Some(seconds) { return .TooSoon { wait: std.time.seconds(seconds) } }
+            if code >= 500 || code < 0 { .TooSoon { wait: TROUBLE } } else { .Failed }
+        }
+        .TimedOut | .Link { .. } | .Exchange { .. } | .PartLost => .TooSoon { wait: TROUBLE }
+        _ => .Failed
+    }
+}
+
+/// An error in words for the terminal.
+pub fn said(e: telegore.Error) -> str {
+    match e {
+        .Refused { code, reason } => "Telegram refused: $reason ($code)"
+        .TimedOut => "Telegram did not answer in time"
+        .Link { .. } => "the connection to Telegram broke"
+        _ => "Telegram: $e"
+    }
+}
+
+priv fn keep(mut client: telegore.Client, channel: telegore.api.InputPeer, bytes: [u8]) -> (u64, telegore.RemoteFile) needs { telegore.Network } fails { telegore.Error } {
+    let file = client.upload(NAME, bytes)?
+    let sent = client.send(channel, telegore.Outgoing { media: .Some(telegore.document(file, NAME, "application/octet-stream")), silent: true })?
+    let .Some(place) = telegore.RemoteFile.of_message(sent, channel) else { fail .Unsupported { what: "a message without its file" } }
+    (telegore.id_of(sent).to_u64(), place)
+}
+
+/// Part of a file. What Telegram calls the file changes now and then, and `file` changes with it.
+priv fn read(mut client: telegore.Client, mut file: telegore.RemoteFile, offset: u64, length: u64) -> Vec<u8> needs { telegore.Network } fails { telegore.Error } {
+    read_once(mut client, file, offset, length) catch {
+        telegore.Error.Refused { code, reason } if reason.starts_with("FILE_REFERENCE_") => {
+            file = client.renew(file)? ?? { fail .Refused { code, reason } }
+            read_once(mut client, file, offset, length)?
+        }
+        e => fail e
+    }
+}
+
+priv fn read_once(mut client: telegore.Client, file: telegore.RemoteFile, offset: u64, length: u64) -> Vec<u8> needs { telegore.Network } fails { telegore.Error } {
+    let end = offset + length
+    let start = offset / GRAIN * GRAIN
+    let asked: Vec<telegore.Ticket<telegore.api.upload.GetFile>> = []
+    let at = start
+    while at < end {
+        let to = std.num.min((at / STRETCH + 1) * STRETCH, (end + GRAIN - 1) / GRAIN * GRAIN)
+        asked.push(client.start(telegore.api.upload.GetFile { precise: true, location: file.location.clone(), offset: at.to_i64(), limit: (to - at).to_i32() })?)
+        at = to
+    }
+    let got: Vec<u8> = []
+    let refusal: Option<telegore.Error> = .None
+    let longest: i64 = 0
+    for ticket in asked {
+        match try client.wait(ticket) {
+            .Ok(.File { bytes, .. }) => got.append_copy(bytes)
+            .Ok(.CdnRedirect { .. }) => fail .Unsupported { what: "a private file on a public server" }
+            .Err(.Refused { code, reason }) => {
+                let wait = telegore.mtproto.wait_of(code, reason) ?? 0
+                if refusal.is_none() || wait > longest { refusal = .Some(.Refused { code, reason: reason.clone() }) }
+                longest = std.num.max(longest, wait)
+            }
+            .Err(e) => fail e.clone()
+        }
+    }
+    if refusal is .Some(e) { fail e.clone() }
+    if got.len() < end - start { fail .WrongSize { expected: end - start, got: got.len() } }
+    got[offset - start..end - start].to_vec()
+}
+
+/// Makes the private channel that ramgram keeps its messages in, and gives its number and the one
+/// that has to go with it.
+pub fn found_channel(mut client: telegore.Client) -> (i64, i64) needs { telegore.Network } fails { telegore.Error } {
+    let made = client.call(telegore.api.channels.CreateChannel { broadcast: true, title: NAME, about: "Swap space. ramgram deletes everything in here." })?
+    if made is .Updates { chats, .. } {
+        for chat in chats {
+            if chat is .Channel { id, access_hash: .Some(access_hash), .. } { return (id, access_hash) }
+        }
+    }
+    fail .Unsupported { what: "a channel without an address" }
+}
+
+/// Deletes what an earlier run left in the channel. Its key is gone, so nobody can read it.
+pub fn empty(mut client: telegore.Client, channel: telegore.api.InputPeer) -> u64 needs { telegore.Network } fails { telegore.Error } {
+    let old: Vec<i32> = []
+    let history = telegore.History.new(channel)
+    while history.next(mut client)? is .Some(message) {
+        if message is .Message { id, .. } { old.push(id) }
+    }
+    client.delete(channel, old, true)?
+    old.len()
+}
