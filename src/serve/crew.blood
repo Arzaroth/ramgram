@@ -1,0 +1,83 @@
+namespace ramgram.serve
+
+/// Posts can be stuck behind the limits of the chat, so they never keep fetches waiting.
+const POSTERS: u64 = 4
+const FETCHERS: u64 = 8
+const PAUSE: std.time.Duration = std.time.millis(500)
+
+/// What became of a step.
+@derive(Show, Eq)
+pub enum Outcome {
+    Sent { pack: u64, message: u64 }
+    Unsent { pack: u64 }
+    Fetched { ticket: u64, bytes: Vec<u8> }
+    Unfetched { ticket: u64 }
+    Deleted
+}
+
+/// The way to those who talk to the chat, and back.
+pub linear struct Crew {
+    posts: std.sync.Channel<ramgram.store.Step>
+    gets: std.sync.Channel<ramgram.store.Step>
+    done: std.sync.Channel<Outcome>
+    news: std.sync.Receiver<Outcome>
+}
+
+pub fn Crew.new() -> Crew {
+    let done = std.sync.Channel.unbounded<Outcome>()
+    let news = done.with_receiver { r => r.share() }
+    Crew { posts: std.sync.Channel.unbounded(), gets: std.sync.Channel.unbounded(), done, news }
+}
+
+pub fn Crew.release(move c: Crew) {
+    let Crew { posts, gets, done, news } = move c
+    std.sync.Receiver.release(move news)
+    std.sync.Channel.release(move posts)
+    std.sync.Channel.release(move gets)
+    std.sync.Channel.release(move done)
+}
+
+pub fn work(jobs: std.sync.Channel<ramgram.store.Step>, done: std.sync.Channel<Outcome>) needs { ramgram.chat.Chat, std.tasks.Tasks } {
+    loop {
+        let step = jobs.recv() catch { _ => return }
+        let outcome = carry_out(step) catch { _ => return }
+        let _ = done.send(outcome)
+    }
+}
+
+/// Tries until the chat has time for it.
+priv fn carry_out(step: ramgram.store.Step) -> Outcome needs { ramgram.chat.Chat, std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    loop {
+        return attempt(step) catch {
+            ramgram.chat.ChatError.TooSoon { wait } => {
+                std.tasks.sleep(wait)?
+                continue
+            }
+            ramgram.chat.ChatError.Failed => give_up(step)?
+        }
+    }
+}
+
+priv fn attempt(step: ramgram.store.Step) -> Outcome needs { ramgram.chat.Chat } fails { ramgram.chat.ChatError } {
+    match step {
+        .Send { pack, bytes } => .Sent { pack, message: ramgram.chat.Chat.post(bytes)? }
+        .Fetch { ticket, message, offset, length } => .Fetched { ticket, bytes: ramgram.chat.Chat.fetch(message, offset, length)? }
+        .Delete { messages } => {
+            ramgram.chat.Chat.delete(messages)?
+            .Deleted
+        }
+        _ => .Deleted
+    }
+}
+
+/// The store sends a pack again right away, so that has to wait a little.
+priv fn give_up(step: ramgram.store.Step) -> Outcome needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    match step {
+        .Send { pack, .. } => {
+            std.tasks.sleep(PAUSE)?
+            .Unsent { pack }
+        }
+        .Fetch { ticket, .. } => .Unfetched { ticket }
+        _ => .Deleted
+    }
+}

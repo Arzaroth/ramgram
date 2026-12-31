@@ -1,0 +1,46 @@
+namespace ramgram.serve
+
+/// Answers each call the way the next of its moods says.
+layer Moody(moods: std.sync.Atomic<u64>): ramgram.chat.Chat {
+    fn post(bytes: [u8]) -> u64 fails { ramgram.chat.ChatError } {
+        cheer(moods)?
+        bytes.len()
+    }
+    fn fetch(message: u64, offset: u64, length: u64) -> Vec<u8> fails { ramgram.chat.ChatError } {
+        cheer(moods)?
+        [message.to_u8(), offset.to_u8(), length.to_u8()]
+    }
+    fn delete(_messages: [u64]) fails { ramgram.chat.ChatError } { cheer(moods)? }
+}
+
+/// Busy twice, then broken once, then fine.
+priv fn cheer(moods: std.sync.Atomic<u64>) fails { ramgram.chat.ChatError } {
+    match moods.fetch_add(1, .Relaxed) {
+        0 | 1 => fail .TooSoon { wait: std.time.millis(1) }
+        2 => fail .Failed
+        _ => {}
+    }
+}
+
+priv fn after(steps: Vec<ramgram.store.Step>) -> Vec<Outcome> needs { ramgram.chat.Chat, std.tasks.Tasks } {
+    let jobs = std.sync.Channel.unbounded<ramgram.store.Step>()
+    let done = std.sync.Channel.unbounded<Outcome>()
+    for step in steps { let _ = jobs.send(step.clone()) }
+    jobs.close()
+    work(jobs, done)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.into_vec(move done)
+}
+
+test "a busy chat is asked again, and a failure is reported" {
+    let fetch: ramgram.store.Step = .Fetch { ticket: 3, message: 1, offset: 2, length: 4 }
+    let send: ramgram.store.Step = .Send { pack: 5, bytes: [1, 2] }
+    let delete: ramgram.store.Step = .Delete { messages: [1] }
+    provide { std.tasks.PoolTasks } {
+        provide { Moody(std.sync.Atomic.new(0)) } {
+            assert after([fetch.clone(), fetch, send.clone(), delete.clone()]) == [.Unfetched { ticket: 3 }, .Fetched { ticket: 3, bytes: [1, 2, 4] }, .Sent { pack: 5, message: 2 }, .Deleted]
+        }
+        provide { Moody(std.sync.Atomic.new(2)) } { assert after([send]) == [.Unsent { pack: 5 }] }
+        provide { Moody(std.sync.Atomic.new(2)) } { assert after([delete]) == [.Deleted] }
+    }
+}

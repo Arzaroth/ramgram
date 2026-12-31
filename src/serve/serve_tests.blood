@@ -3,6 +3,7 @@ namespace ramgram.serve
 bundle Sockets = { std.sys.Unix, std.sys.Net }
 
 const MIB: u64 = 1 << 20
+const KEY: [u8; 32] = [7; 32]
 /// The path of a socket has to fit in 104 bytes on macOS, and its usual folder takes most of them.
 const SHORT: str = "/tmp"
 const NAMES_EXPORT: [u8; 20] = [0, 0, 0, 3, 73, 72, 65, 86, 69, 79, 80, 84, 0, 0, 0, 1, 0, 0, 0, 0]
@@ -30,52 +31,15 @@ priv fn rest(client: std.os.Fd) -> std.bytes.Bytes needs { Sockets } fails { std
     said
 }
 
-/// What a client that sends `asked` and waits gets back, without the greeting.
-priv fn answers_to(mut disk: Memory, asked: std.bytes.Bytes) -> Vec<u8> needs { Sockets, std.tasks.Tasks } fails { std.sys.IoError, ramgram.nbd.TalkError } {
-    let (client, server) = std.sys.Unix.pair()?
+/// What a client that sends `asked` and says goodbye gets back, without the greeting.
+priv fn answers_to(path: str, move asked: std.bytes.Bytes) -> Vec<u8> needs { Sockets } fails { std.sys.IoError } {
+    let all = move asked
+    ask(mut all, 2, 0, 0)
+    let client = std.sys.Unix.connect(path)?
     defer std.sys.Net.close_quiet(move client)
-    let said = scope {
-        let asking = fork { try say(client, asked) }
-        let outcome: Option<()> = try visit(move server, mut disk)
-        assert outcome.is_some()
-        std.tasks.Task.join_ok(move asking)?
-    }
+    std.sys.Net.send(client, all)?
+    let said = rest(client)?
     said.view_of()[GREETING_SIZE..said.len()].to_vec()
-}
-
-/// Goes on while someone else answers, since a socket holds as little as 8 KiB on macOS.
-priv fn say(client: std.os.Fd, asked: std.bytes.Bytes) -> std.bytes.Bytes needs { Sockets } fails { std.sys.IoError } {
-    std.sys.Net.send(client, asked)?
-    std.sys.Net.shutdown_write(client)?
-    rest(client)?
-}
-
-test "what is written can be read, by the next client too" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
-        let disk = Memory.new(MIB)
-        let writes = hello()
-        ask(mut writes, 1, 4096, 4096)
-        writes.push_bytes(Vec.filled<u8>(4096, 7))
-        ask(mut writes, 3, 0, 0)
-        assert answers_to(mut disk, writes)?.len() == 2 * 16
-        let reads = hello()
-        ask(mut reads, 0, 0, 3 * 4096)
-        ask(mut reads, 2, 0, 0)
-        assert firsts(answers_to(mut disk, reads)?) == [0, 7, 0]
-    }
-}
-
-test "trimmed and zeroed pages are gone" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
-        let disk = Memory.new(MIB)
-        let asked = hello()
-        ask(mut asked, 1, 0, 4 * 4096)
-        asked.push_bytes(Vec.filled<u8>(4 * 4096, 7))
-        ask(mut asked, 4, 4096, 4096)
-        ask(mut asked, 6, 8192, 4096)
-        ask(mut asked, 0, 0, 4 * 4096)
-        assert firsts(answers_to(mut disk, asked)?[3 * 16..]) == [7, 0, 0, 7]
-    }
 }
 
 /// The first byte of each page in the reply to a read.
@@ -108,15 +72,31 @@ priv fn meet_clients(path: str) needs { Sockets, std.sys.Fs, std.tasks.Tasks } f
     for _ in 0..64 { ask(mut flood, 0, 0, MIB) }
     assert bytes_back(path, flood)? == GREETING_SIZE + 64 * (16 + MIB)
     assert is_taken(path)
+    let writes = hello()
+    ask(mut writes, 1, 0, 8 * MIB)
+    writes.push_bytes(Vec.filled<u8>(8 * MIB, 7))
+    ask(mut writes, 3, 0, 0)
+    assert answers_to(path, writes)?.len() == 2 * 16
+    let trims = hello()
+    ask(mut trims, 4, 4096, 4096)
+    ask(mut trims, 6, 12288, 4096)
+    assert answers_to(path, trims)?.len() == 2 * 16
+    let reads = hello()
+    ask(mut reads, 0, 0, 5 * 4096)
+    assert firsts(answers_to(path, reads)?) == [7, 0, 7, 0, 7]
+}
+
+priv fn serve_until_told(path: str) needs { Outside } {
+    let _: Option<()> = try { serve(path, ramgram.store.Store.new(16 * MIB, KEY)?)? }
 }
 
 test "the server outlives bad clients, and its socket is private" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Poll.Live, std.sys.Clock.Live, ramgram.chat.Chat.Pretend(ramgram.chat.CALM), std.tasks.PoolTasks } {
         let folder = std.r#test.TempDir.new_in(SHORT, "r")?
         defer std.r#test.TempDir.close(move folder)?
         let path = std.path.join(folder.path(), "disk")
         scope {
-            let server = fork { try serve(path, MIB) }
+            let server = fork { serve_until_told(path) }
             let outcome = try meet_clients(path)
             std.tasks.Task.cancel(move server)
             outcome?

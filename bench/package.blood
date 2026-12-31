@@ -1,5 +1,5 @@
 Package {
     name: "bench"
-    deps: [Dep { name: "ramgram", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio] }]
-    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    deps: [Dep { name: "ramgram", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
 }

@@ -18,13 +18,16 @@ from pathlib import Path
 
 FLOOR = 0.98
 PACKAGES = {
-    "ramgram": (Path("."), "src", ["std.sys.Env", "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.Stdio", "std.sys.Unix"]),
+    "ramgram": (Path("."), "src", ["std.sys.Clock", "std.sys.Env", "std.sys.Fs", "std.sys.Net", "std.sys.Poll", "std.sys.Process", "std.sys.Random", "std.sys.Stdio", "std.sys.Unix"]),
 }
 TEST = re.compile(r'^test "(.*)" \{$')
 FUNCTION = re.compile(r"^(\s*)(?:pub |priv )?fn .*\{")
 CLAUSE = re.compile(r"\b(?:needs|fails|from) \{[^}]*\}")
 PER_PART = 60
-TASKS = "std.tasks.Tasks"
+# What a program does not get by itself, and what to provide for it.
+PROVIDED = {"std.tasks.Tasks": "std.tasks.PoolTasks", "ramgram.chat.Chat": "ramgram.chat.Chat.Pretend(ramgram.chat.CALM)"}
+PROVIDE = re.compile(r"\bprovide \{ (.*?) \} \{")
+USUAL = re.compile(r"std\.sys\.(\w+\.Live|System\w+)|std\.tasks\.PoolTasks")
 
 
 def run(*command, cwd):
@@ -35,6 +38,12 @@ def run(*command, cwd):
 
 def needing(services):
     return f"needs {{ {', '.join(services)} }}"
+
+
+def without_usual(provide):
+    """Only the entry of a program can provide a service it does not hold, and it did already."""
+    special = [layer for layer in provide[1].split(", ") if not USUAL.fullmatch(layer)]
+    return f"provide {{ {', '.join(special)} }} {{" if special else "if true {"
 
 
 def as_functions(path, checks, needs):
@@ -54,7 +63,7 @@ def as_functions(path, checks, needs):
             lines[number] = "} catch { _ => { assert false } } }"
             inside = False
         elif inside:
-            lines[number] = re.sub(r"\bprovide \{ std\.sys\.[^}]* \} \{", "if true {", line)
+            lines[number] = PROVIDE.sub(without_usual, line)
     path.write_text("\n".join(lines))
 
 
@@ -63,10 +72,10 @@ def program(package, checks, services):
     parts = [checks[at : at + PER_PART] for at in range(0, len(checks), PER_PART)]
     text = [f"namespace {package}.covered"]
     text += ["pub fn can_fail(now: bool) fails { std.NotFound } { if now { fail std.NotFound {} } }"]
-    text += [f"pub fn main() -> u8 {needing(services)} {{", "    provide { std.tasks.PoolTasks } {"]
+    text += [f"pub fn main() -> u8 {needing(services)} {{", f"    provide {{ {', '.join(PROVIDED.values())} }} {{"]
     text += [f"        part_{number}()" for number in range(len(parts))] + ["    }", "    0", "}"]
     for number, part in enumerate(parts):
-        text += [f"priv fn part_{number}() {needing([*services, TASKS])} {{", *(f"    {check}()" for check in part), "}"]
+        text += [f"priv fn part_{number}() {needing([*services, *PROVIDED])} {{", *(f"    {check}()" for check in part), "}"]
     return "\n".join(text) + "\n"
 
 
@@ -89,7 +98,7 @@ def measure(package, folder, sources, services, work):
             copy = copy.with_name(source.name.replace("_tests.", "_checks."))  # Builds leave tests out.
         shutil.copy(source, copy)
         if is_test:
-            as_functions(copy, checks, needing([*services, TASKS]))
+            as_functions(copy, checks, needing([*services, *PROVIDED]))
     (tree / "covered.blood").write_text(program(package, checks, services))
     run("blood", "build", f"{package}.covered.main", "--dev", "--symbols", "-o", "covered", cwd=tree)
     run("kcov", f"--include-path={tree.resolve()}", "report", "./covered", cwd=tree)
