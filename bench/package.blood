@@ -1,0 +1,5 @@
+Package {
+    name: "bench"
+    deps: [Dep { name: "ramgram" }]
+    caps: [.Stdio]
+}
