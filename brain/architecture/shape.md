@@ -3,7 +3,7 @@
 | Part | Does | Touches the outside |
 | --- | --- | --- |
 | `src/nbd/` | understands an NBD client and phrases the answers | no |
-| the server (planned) | reads and writes the socket | yes |
+| `src/serve/` | reads and writes the socket, and keeps the disk in memory until there is a store | yes |
 | the store (planned) | packs pages into messages and finds them again | no |
 | the backend (planned) | sends, fetches and deletes messages, for real or pretending | yes |
 
@@ -16,4 +16,6 @@ The Telegram part comes from [telegore](https://github.com/Arzaroth/telegore).
 ## Sources
 
 - [src/nbd/talk.blood](../../src/nbd/talk.blood), the conversation with a client
+- [src/serve/serve.blood](../../src/serve/serve.blood), the socket
+- [src/main.blood](../../src/main.blood), the command line
 - [package.blood](../../package.blood), what the program may touch

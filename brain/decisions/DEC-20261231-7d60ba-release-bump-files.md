@@ -8,11 +8,11 @@
 
 **When** 2026-12-31
 
-**What** A version bump edits the version in `package.blood`. The release commit cites this record.
+**What** A version bump edits the version in `package.blood` and in `Command`. The release commit cites this record.
 
 **Why** A bump changes no rule, yet the branch check asks for a reason for each file.
 
-**Where** `package.blood`, `.claude/skills/release/SKILL.md`
+**Where** `package.blood`, `src/main.blood#Command`, `.claude/skills/release/SKILL.md`
 
 **Tests** `.repo/decisions.py` rejects a release commit whose files no record explains.
 

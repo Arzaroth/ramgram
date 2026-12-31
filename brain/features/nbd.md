@@ -20,11 +20,18 @@ NBD is the protocol QEMU and the Linux kernel use for a disk that is somewhere e
 Bytes that are not NBD, an option of more than 64 KiB and a write of more than 32 MiB
 end the conversation with `TalkError.Garbled`.
 
+## The server
+
+`ramgram serve <socket> --size <size>` offers one disk to
+[one client at a time](../decisions/DEC-20261231-c92da2-one-private-socket.md). Only the user who started it can connect. A
+client that misbehaves is dropped and the next one is served.
+
 ## Sources
 
 - [src/nbd/talk.blood](../../src/nbd/talk.blood), the phases and the replies
 - [src/nbd/option.blood](../../src/nbd/option.blood), what comes before the first request
 - [src/nbd/request.blood](../../src/nbd/request.blood), the requests and their limits
+- [src/serve/serve.blood](../../src/serve/serve.blood), the socket and its clients
 - [src/nbd/talk_tests.blood](../../src/nbd/talk_tests.blood), with the bytes of real clients
 - [bench/talk.blood](../../bench/talk.blood), the conversation that PRs are timed with
 - [The protocol](https://github.com/NetworkBlockDevice/nbd/blob/master/doc/proto.md)

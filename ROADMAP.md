@@ -8,7 +8,8 @@ follow the [glossary](brain/glossary.md), and the reasons are in the
 
 - [x] The conversation with a client: options, reads, writes, flush, trim, zeroes.
       _Decided: [it does no I/O](brain/decisions/DEC-20261231-3d9360-nbd-without-io.md)._
-- [ ] A server on a Unix socket, checked with `nbdinfo` and `qemu-io`.
+- [x] A server on a Unix socket, checked with `nbdinfo` and `qemu-io`.
+      _Decided: [one client, on a private socket](brain/decisions/DEC-20261231-c92da2-one-private-socket.md)._
 
 ## 1 - Pages in messages
 
