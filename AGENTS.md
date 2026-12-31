@@ -7,7 +7,6 @@ changing a rule and record new ones in the
 
 ## Rules
 
-- No symbolic links. Blood refuses to fetch a repository that has one.
 - The NBD conversation neither sends nor waits. It takes bytes and returns
   requests and bytes, and everything a client sends is hostile until checked.
 - Never swap on the host. ramgram serves a virtual machine.
@@ -19,16 +18,20 @@ changing a rule and record new ones in the
 
 ## Work
 
+- Tests need Blood and LLD from mise, and Clang from the system. kcov, also from
+  the system, measures coverage and is skipped where it is missing, except in CI.
 - `mise run check` while editing, `mise x -- .repo/test` for the tests and the
-  98% line coverage floor (kcov comes from the system),
+  98% line coverage floor, `mise x -- .repo/coverage --summary` for the numbers,
   `BASE_REF=origin/master mise run gate` on committed work,
   `mise run audit` for the full history.
 - GitHub `Arzaroth/ramgram` is the source of truth. Forgejo pulls a read-only
   copy. Use the shared babysit-pr skill for each topic branch and merge its
-  verified PR through GitHub. Never push directly to master. Keep branches
+  verified PR through GitHub with a merge commit, which keeps the layers. Never
+  push directly to master. Keep branches
   within the [reviewer limits](.repo/reviewers.json).
-- One local OCR review and at most one delta per PR. Keep fixing verified
-  defects after that, especially High and Critical ones.
+- No hosted reviewer covers this repository, so silence on a PR is no review. Run
+  one local OCR review and at most one delta per PR. Keep fixing verified defects
+  after that, especially High and Critical ones.
 - Layer commits with the branch name in brackets and no attribution trailers.
 - Update the brain pages in [impact.json](brain/impact.json) and
   [Unreleased](CHANGELOG.md) with the behaviour they describe.

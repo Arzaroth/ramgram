@@ -1,0 +1,50 @@
+namespace bench.talk
+
+const DEVICE: u64 = 1 << 30
+const READS: u64 = 200_000
+const WRITES: u64 = 2_000
+const WRITE_SIZE: u64 = 1 << 16
+
+/// One client's whole visit, in the pieces a socket would give.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, ramgram.nbd.TalkError } {
+    let asked = std.bytes.Bytes.new()
+    asked.push_u32_be(3)
+    asked.push_u64_be(0x4948_4156_454f_5054)
+    asked.push_u64_be(1 << 32)
+    for i in 0..READS { ask(mut asked, 0, i, 4096) }
+    let page = Vec.filled<u8>(WRITE_SIZE, 7)
+    for i in 0..WRITES {
+        ask(mut asked, 1, i, WRITE_SIZE)
+        asked.push_bytes(page)
+    }
+    let talk = ramgram.nbd.Talk.new(DEVICE)
+    let carried: u64 = 0
+    let sent: u64 = 0
+    let at: u64 = 0
+    while at < asked.len() {
+        let end = std.num.min(at + WRITE_SIZE, asked.len())
+        talk.hear(asked.view_of()[at..end])
+        while talk.next()? is .Some(request) {
+            match request {
+                .Read { cookie, .. } => talk.answer(cookie, page.view_of()[0..4096])
+                .Write { cookie, data, .. } => {
+                    carried += data.len()
+                    talk.answer(cookie, [])
+                }
+                _ => {}
+            }
+        }
+        sent += talk.take().len()
+        at = end
+    }
+    std.sys.Stdio.write_out("$carried bytes written, $sent sent\n")?
+}
+
+priv fn ask(mut out: std.bytes.Bytes, command: u16, number: u64, length: u64) {
+    out.push_u32_be(0x2560_9513)
+    out.push_u16_be(0)
+    out.push_u16_be(command)
+    out.push_u64_be(number)
+    out.push_u64_be(number * 4096)
+    out.push_u32_be(length.to_u32())
+}
