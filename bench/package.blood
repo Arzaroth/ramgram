@@ -1,5 +1,8 @@
 Package {
     name: "bench"
-    deps: [Dep { name: "ramgram", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }]
-    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ramgram", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty] }
+        Dep { name: "telegore", source: .Git { url: "https://github.com/Arzaroth/telegore.git", rev: "ecdebf1cf23bdf5e7b9c9620906c29497af221b8" }, caps: [.Clock, .Net, .Random] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
 }

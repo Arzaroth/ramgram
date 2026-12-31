@@ -5,7 +5,8 @@
 | `src/nbd/` | understands an NBD client and phrases the answers | no |
 | `src/serve/` | reads and writes the socket, and passes steps between the store and the chat | yes |
 | `src/store/` | packs pages into messages and finds them again | no |
-| `src/chat/` | posts, fetches and deletes messages. For now it [only pretends](../decisions/DEC-20261231-fdae13-pretend-telegram.md) | the clock |
+| `src/chat/` | posts, fetches and deletes messages, in [a channel](../features/telegram.md) or [only for show](../decisions/DEC-20261231-fdae13-pretend-telegram.md) | yes |
+| `src/account/` | signs in to Telegram and keeps the account in a file | yes |
 
 The guest swaps on a disk that QEMU gives it. QEMU gets that disk from ramgram over a
 Unix socket. ramgram runs on the host and [never provides swap to the host
@@ -28,5 +29,7 @@ The Telegram part comes from [telegore](https://github.com/Arzaroth/telegore).
 - [src/serve/crew.blood](../../src/serve/crew.blood), the tasks that talk to the chat
 - [src/chat/chat.blood](../../src/chat/chat.blood), what a chat can do
 - [src/chat/pretend.blood](../../src/chat/pretend.blood), the pretend Telegram
+- [src/chat/telegram.blood](../../src/chat/telegram.blood), the real one
+- [src/account/account.blood](../../src/account/account.blood), the account
 - [src/main.blood](../../src/main.blood), the command line
 - [package.blood](../../package.blood), what the program may touch

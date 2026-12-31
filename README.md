@@ -6,11 +6,10 @@ Download more RAM. ramgram gives a virtual machine swap space that lives in a
 Telegram channel, so its memory pages leave as messages and come back when they are
 needed.
 
-**Status** Early. It offers a disk that QEMU can use and turns its pages into messages, but
-only pretends to send them, so you gain nothing yet. The rest is in the
-[roadmap](ROADMAP.md).
+**Status** Early. It works with a pretend Telegram and with a real account, which is as slow as
+it sounds. What comes next is in the [roadmap](ROADMAP.md).
 
-## How it will work
+## How it works
 
 ```
 guest kernel -> disk -> QEMU -> NBD socket -> ramgram -> Telegram
@@ -42,8 +41,21 @@ With QEMU, KVM and Docker, watch a virtual machine swap on it:
 guest/boot --ram 512 --swap 8T
 ```
 
-Its Python, swapped out completely, comes back and answers 2+2 in about 2.4 seconds.
-[More about the guest](brain/features/guest.md).
+That only pretends to use Telegram. For the real thing, sign in first:
+
+```sh
+./ramgram login
+guest/boot --telegram
+./ramgram logout
+```
+
+`login` makes a private channel and keeps your sign-in in `~/.local/share/ramgram/account`. Treat
+that file like a password. `logout` deletes the channel and signs out. [More about
+it](brain/features/telegram.md).
+
+On a real account, the guest's Python was swapped out completely, came back and answered 2+2 in 1.5
+seconds. [All the numbers](brain/features/telegram.md), and [more about the
+guest](brain/features/guest.md).
 
 ## Should I use it?
 
@@ -59,8 +71,9 @@ mise install
 mise x -- .repo/test
 ```
 
-Coverage needs kcov from your system and is skipped without it. PRs are timed with
-`mise x -- blood run bench.talk.main`. [AGENTS.md](AGENTS.md) has the rules and [the brain](brain/BRAIN.md) explains the design.
+Coverage needs kcov from your system and is skipped without it. PRs are timed with `mise x -- blood
+run bench.talk.main`. [AGENTS.md](AGENTS.md) has the rules and [the brain](brain/BRAIN.md) explains
+the design.
 
 ## Licence
 

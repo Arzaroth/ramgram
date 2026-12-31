@@ -1,0 +1,12 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "telegore"
+      url: "https://github.com/Arzaroth/telegore.git"
+      version: "0.1.0"
+      commit: "ecdebf1cf23bdf5e7b9c9620906c29497af221b8"
+      hash: "blake3:b5e4484a8818ccc576f579e6734ed8263958bf71bf552a2c0e3f954744be21f3"
+      caps: [.Clock, .Net, .Random]
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+namespace ramgram.account
+
+const LONGEST: u64 = 256
+
+bundle Outside = { telegore.Network, std.sys.Fs, Asker }
+
+/// Whoever knows what it takes to sign in.
+pub service Asker {
+    fn ask(what: str) -> str fails { std.sys.IoError }
+}
+
+/// The user at the terminal. What they type stays off the screen.
+pub layer Asker.Terminal: Asker needs { std.sys.Stdio, std.sys.Tty } {
+    fn ask(what: str) -> str fails { std.sys.IoError } { std.text.from_utf8_lossy(std.sys.Tty.prompt_no_echo("$what: ", LONGEST)?) }
+}
+
+pub enum LoginError {
+    /// Nobody has an account with this phone number.
+    NoAccount
+    /// The `api_id` is not a number.
+    BadId
+}
+
+/// Signs in with what the user types, makes the channel and keeps both at `path`. A login that
+/// does not get that far is undone. `identity` is one to go on with instead of a new one.
+pub fn log_in(path: str, usual: telegore.Options, identity: Option<telegore.Identity>) needs { Outside } fails { LoginError, telegore.Error, std.sys.IoError } {
+    let options = usual.clone()
+    let typed = Asker.ask("api_id from https://my.telegram.org")?
+    let number = std.num.parse_i64(typed.trim()) catch { _ => fail .BadId }
+    if number <= 0 || number > std.i32.MAX.to_i64() { fail .BadId }
+    options.api_id = number.to_i32()
+    options.api_hash = Asker.ask("api_hash that goes with it")?.trim().clone()
+    let client = telegore.Client.connect(options, identity)?
+    defer telegore.Client.close(move client)
+    let code = client.request_code(Asker.ask("phone number, such as +33612345678")?.trim())?
+    match client.sign_in(code, Asker.ask("code that Telegram just sent you")?.trim())? {
+        .Done { .. } => {}
+        .PasswordNeeded { hint } => { let _ = client.check_password(Asker.ask("password (hint: ${hint ?? "none"})")?)? }
+        .NoAccount => fail .NoAccount
+    }
+    errdefer { let _ = try client.sign_out() }
+    let (channel_id, access_hash) = ramgram.chat.found_channel(mut client)?
+    errdefer { let _ = try client.call(telegore.api.channels.DeleteChannel { channel: .InputChannel { channel_id, access_hash } }) }
+    Account { api_id: options.api_id, identity: client.identity(), channel_id, access_hash }.save(path)?
+}
+
+/// Deletes the channel, signs out and forgets the account. Says whether it could delete the channel:
+/// it cannot when the user ended the session elsewhere.
+pub fn log_out(path: str, usual: telegore.Options, account: Account) -> bool needs { telegore.Network, std.sys.Fs } fails { telegore.Error, std.sys.IoError } {
+    let client = telegore.Client.connect(usual, .Some(account.identity.clone()))?
+    defer telegore.Client.close(move client)
+    let is_out = leave(mut client, account)?
+    if !is_out { client.sign_out()? }
+    std.sys.Fs.remove(path)?
+    !is_out
+}
+
+/// Deletes the channel, unless it is gone already. Says whether the user ended the session elsewhere.
+priv fn leave(mut client: telegore.Client, account: Account) -> bool needs { telegore.Network } fails { telegore.Error } {
+    let channel: telegore.api.InputChannel = .InputChannel { channel_id: account.channel_id, access_hash: account.access_hash }
+    let _ = client.call(telegore.api.channels.DeleteChannel { channel }) catch {
+        telegore.Error.Refused { code, reason } => {
+            if code != 401 && reason != "CHANNEL_INVALID" && reason != "CHANNEL_PRIVATE" { fail .Refused { code, reason } }
+            return code == 401
+        }
+        e => fail e
+    }
+    false
+}

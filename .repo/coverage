@@ -18,14 +18,18 @@ from pathlib import Path
 
 FLOOR = 0.98
 PACKAGES = {
-    "ramgram": (Path("."), "src", ["std.sys.Clock", "std.sys.Env", "std.sys.Fs", "std.sys.Net", "std.sys.Poll", "std.sys.Process", "std.sys.Random", "std.sys.Stdio", "std.sys.Unix"]),
+    "ramgram": (Path("."), "src", ["std.sys.Clock", "std.sys.Env", "std.sys.Fs", "std.sys.Net", "std.sys.Poll", "std.sys.Process", "std.sys.Random", "std.sys.Stdio", "std.sys.Tty", "std.sys.Unix"]),
 }
 TEST = re.compile(r'^test "(.*)" \{$')
 FUNCTION = re.compile(r"^(\s*)(?:pub |priv )?fn .*\{")
 CLAUSE = re.compile(r"\b(?:needs|fails|from) \{[^}]*\}")
 PER_PART = 60
 # What a program does not get by itself, and what to provide for it.
-PROVIDED = {"std.tasks.Tasks": "std.tasks.PoolTasks", "ramgram.chat.Chat": "ramgram.chat.Chat.Pretend(ramgram.chat.CALM)"}
+PROVIDED = {
+    "std.tasks.Tasks": "std.tasks.PoolTasks",
+    "ramgram.chat.Chat": "ramgram.chat.Chat.Pretend(ramgram.chat.CALM)",
+    "ramgram.account.Asker": "ramgram.account.Asker.Terminal",
+}
 PROVIDE = re.compile(r"\bprovide \{ (.*?) \} \{")
 USUAL = re.compile(r"std\.sys\.(\w+\.Live|System\w+)|std\.tasks\.PoolTasks")
 
@@ -88,6 +92,8 @@ def measure(package, folder, sources, services, work):
         manifest = manifest.replace(extra[0], "").replace(" caps: [", f" caps: [{extra[1]}, ")
     (tree / "package.blood").write_text(manifest)
     (tree / "workspace.blood").write_text(re.sub(r"members: .*", 'members: ["."]', (folder / "workspace.blood").read_text()))
+    if (lock := folder / "package.lock").exists():
+        shutil.copy(lock, tree)
     checks = []
     for source in sorted((folder / sources).rglob("*.blood")):
         copy = tree / source.relative_to(folder)

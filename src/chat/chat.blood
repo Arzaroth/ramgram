@@ -2,7 +2,7 @@ namespace ramgram.chat
 
 @derive(Show, Eq, Copy)
 pub enum ChatError {
-    /// Too many messages in a short time. Try again after `wait`.
+    /// The chat has had enough for now, or cannot be reached. Try again after `wait`.
     TooSoon { wait: std.time.Duration }
     Failed
 }

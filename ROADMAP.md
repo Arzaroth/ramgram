@@ -34,10 +34,15 @@ follow the [glossary](brain/glossary.md), and the reasons are in the
 
 ## 3 - The real Telegram
 
-- [ ] Messages in a private channel, through telegore.
-      _Decided: one user account, and a channel used for nothing else._
-- [ ] Empty the channel at the start, and delete messages whose pages are gone.
-- [ ] Wait out the flood waits, and read a page without fetching its whole message.
+- [x] Messages in a private channel, through telegore.
+      _Decided: [one user account, and a channel used for nothing else](brain/decisions/DEC-20261231-d5ceb3-real-telegram-chat.md)._
+- [x] Sign in once and keep the account.
+      _Decided: [in a file that only you can read](brain/decisions/DEC-20261231-f2bbea-account-file.md)._
+- [x] Empty the channel at the start, and delete messages whose pages are gone.
+- [x] Wait out the flood waits, and read a page without fetching its whole message.
+- [x] Measure a real account, and make the pretend one behave like it.
+      _Found: faster than guessed. See [the numbers](brain/features/telegram.md)._
+- [ ] Find out what happens after 40 messages in a row.
 
 ## Later
 

@@ -6,6 +6,7 @@ Docker, `mke2fs` and a [kernel like the host's](../decisions/DEC-20261231-9b368b
 ```sh
 guest/boot                                  # the benchmark, with 256 MB of RAM and 4 GB of swap
 guest/boot --ram 512 --swap 8T              # the same with far too much swap
+guest/boot --telegram                       # on a real account, see the page about Telegram
 guest/boot --shell                          # look around, leave with `exit`
 guest/boot ramgram.swaponly                 # only how much RAM the swap space takes
 guest/boot ramgram.mb=64 ramgram.samples=50 # more pages

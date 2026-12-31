@@ -1,0 +1,82 @@
+/// Measures what the account that `ramgram login` made really gets: how long posts and fetches
+/// take, and when Telegram wants a break. It posts at most `PACKS` messages and deletes them.
+namespace bench.telegram
+
+const PACKS: u64 = 40
+const PACK: u64 = 510 * 4112
+const WINDOW: u64 = 32 * 4112
+const POSTERS: u64 = 4
+const FETCHERS: u64 = 8
+const FETCHES: u64 = 48
+
+pub fn main() -> u8 needs { telegore.Network, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let path = ramgram.account.usual_path()
+    let account = (ramgram.account.Account.load(path) catch { _ => .None }) ?? {
+        std.sys.Stdio.eprintln("run `ramgram login` first")
+        return 1
+    }
+    let options = ramgram.chat.options(account.api_id)
+    provide { std.tasks.PoolTasks, ramgram.chat.Chat.Telegram(options, account.identity, account.channel()) } { measure() }
+    0
+}
+
+/// How long something took from the start of the measurement, and what came of it.
+priv struct Lap {
+    began: u64
+    ended: u64
+    waited: u64
+    message: u64
+}
+
+priv fn measure() needs { ramgram.chat.Chat, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let pack = std.sys.Random.bytes(PACK) catch { _ => return }
+    let zero = std.sys.Clock.now()
+    let posts = std.tasks.for_n_bounded(PACKS, POSTERS) { _ => post(pack, zero) }
+    tell("post", posts, PACK)
+    let messages: Vec<u64> = [p.message for p in posts if p.message > 0]
+    if messages.is_empty() { return }
+    tell("one fetch at a time", std.tasks.for_n_bounded(FETCHES / 4, 1) { i => fetch(messages[i % messages.len()], i, zero) }, WINDOW)
+    tell("$FETCHERS fetches at a time", std.tasks.for_n_bounded(FETCHES, FETCHERS) { i => fetch(messages[i % messages.len()], i, zero) }, WINDOW)
+    let began = std.sys.Clock.now()
+    let is_gone = (try ramgram.chat.Chat.delete(messages)).is_ok()
+    std.sys.Stdio.eprintln("delete ${messages.len()} messages: ${(std.sys.Clock.now() - began) / 1_000_000} ms, ${if is_gone { "done" } else { "FAILED" }}")
+}
+
+priv fn post(pack: Vec<u8>, zero: u64) -> Lap needs { ramgram.chat.Chat, std.sys.Clock, std.tasks.Tasks } {
+    let lap = Lap { began: std.sys.Clock.now() - zero, ended: 0, waited: 0, message: 0 }
+    loop {
+        match try ramgram.chat.Chat.post(pack) {
+            .Ok(message) => lap.message = message
+            .Err(.TooSoon { wait }) => {
+                lap.waited += wait.ns.to_u64()
+                if (try std.tasks.sleep(wait)).is_ok() { continue }
+            }
+            .Err(_) => {}
+        }
+        lap.ended = std.sys.Clock.now() - zero
+        return lap
+    }
+}
+
+priv fn fetch(message: u64, i: u64, zero: u64) -> Lap needs { ramgram.chat.Chat, std.sys.Clock } {
+    let began = std.sys.Clock.now() - zero
+    let got = try ramgram.chat.Chat.fetch(message, i % 15 * WINDOW, WINDOW)
+    Lap { began, ended: std.sys.Clock.now() - zero, waited: 0, message: if got.is_ok() { message } else { 0 } }
+}
+
+priv fn tell(what: str, laps: Vec<Lap>, size: u64) needs { std.sys.Stdio } {
+    let times: Vec<u64> = [(l.ended - l.began) / 1_000_000 for l in laps]
+    times.sort()
+    let first = std.u64.MAX
+    let last: u64 = 0
+    let waited: u64 = 0
+    let failed: u64 = 0
+    for l in laps {
+        first = std.num.min(first, l.began)
+        last = std.num.max(last, l.ended)
+        waited += l.waited
+        if l.message == 0 { failed += 1 }
+    }
+    let whole = std.num.max((last - first) / 1_000_000, 1)
+    std.sys.Stdio.eprintln("$what: ${laps.len()} in $whole ms, ${laps.len() * size / whole} kB/s, median ${times[times.len() / 2]} ms, fastest ${times[0]} ms, slowest ${times[times.len() - 1]} ms, told to wait ${waited / 1_000_000} ms, $failed failed")
+}
