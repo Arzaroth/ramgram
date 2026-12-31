@@ -1,0 +1,4 @@
+{
+  "brain/architecture/shape.md": ["package.blood"],
+  "brain/features/nbd.md": ["src/nbd/*.blood"]
+}

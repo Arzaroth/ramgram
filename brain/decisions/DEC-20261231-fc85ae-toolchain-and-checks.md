@@ -1,0 +1,21 @@
+# DEC-20261231-fc85ae Toolchain and checks
+
+**Kind** Rule
+
+**Status** active
+
+**Who** The maintainer set the 98% line coverage floor, the shared baseline and the licence for every project. The agent took the tool versions and checks from telegore.
+
+**When** 2026-12-31
+
+**What** Pin Blood and, on Linux, LLD in mise. Clang comes from the system and is told where the pinned LLD is. `blood check` has to pass, while `blood lint` only advises. Hold line coverage at 98%. The shared scripts use the Python of the machine. Tell OCR to read `.blood` files, which it skips otherwise.
+
+**Why** The same versions locally and in CI make a failure reproducible. Clang looks beside itself before the `PATH`, so on Ubuntu a pin alone loses to the system LLD and nothing says so. A function that no test reaches is missing from the report of kcov, so the coverage script counts its lines as missed.
+
+**Where** `.mise.toml`, `workspace.blood`, `.gitignore`, `LICENSE`, `LICENSE-MIT`, `LICENSE-WTFPL`, `.agents/skills/**`, `.claude/skills/brain/SKILL.md`, `.github/workflows/*`, `mise-tasks/*`, `.repo/*`, `.opencodereview/rule.json`
+
+**Tests** `.repo/linker` fails when a program is not linked with the pinned LLD. `.repo/test` runs the tests and `.repo/coverage` holds the floor.
+
+**Evidence** The checks of telegore, where each of these was needed.
+
+**Revisit** When a tool version or a check gets in the way.

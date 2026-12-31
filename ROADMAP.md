@@ -1,0 +1,42 @@
+# Roadmap
+
+The agreed backlog in delivery order, with the decisions taken on each item. Words
+follow the [glossary](brain/glossary.md), and the reasons are in the
+[decision register](brain/decisions/README.md).
+
+## 0 - A disk over NBD
+
+- [x] The conversation with a client: options, reads, writes, flush, trim, zeroes.
+      _Decided: [it does no I/O](brain/decisions/DEC-20261231-3d9360-nbd-without-io.md)._
+- [ ] A server on a Unix socket, checked with `nbdinfo` and `qemu-io`.
+
+## 1 - Pages in messages
+
+- [ ] Pack changed pages into messages of about 2 MB, with an index in memory.
+      _Decided: [packed, not in fixed blocks](brain/decisions/DEC-20261231-39192a-swap-in-a-channel.md)._
+- [ ] Pack again what is left of messages that hold mostly old pages.
+- [ ] Encrypt with a key that exists only in memory.
+- [ ] A pretend Telegram with the delays and sending limits of the real one.
+
+## 2 - A guest that swaps
+
+- [ ] A small Alpine guest for QEMU, built with Docker.
+- [ ] A benchmark: fill the guest's memory, swap it out, ask for an answer.
+- [ ] Measure how much RAM the guest needs to have more RAM. Its kernel keeps a table for
+      the swap space, so a first small one may have to make room for a huge one.
+
+## 3 - The real Telegram
+
+- [ ] Messages in a private channel, through telegore.
+      _Decided: one user account, and a channel used for nothing else._
+- [ ] Empty the channel at the start, and delete messages whose pages are gone.
+- [ ] Wait out the flood waits, and read a page without fetching its whole message.
+
+## Later
+
+- [ ] Hibernate to Telegram, if the key can be kept somewhere sensible.
+
+## Not planned
+
+- Swapping on the host. The program that frees the memory would need memory.
+- Using several accounts to get around Telegram's limits.
