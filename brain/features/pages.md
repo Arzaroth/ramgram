@@ -27,8 +27,8 @@ A pack is 510 pages, in the order they were written. Encrypted, that is just und
 becomes one message. A page that is written again goes into the current pack, and its old slot
 is dead. A page of zeroes, or one the guest trims, takes no slot at all.
 
-Pages are [encrypted one by one](../decisions/DEC-20261231-4406bf-sealed-pages.md), so a read fetches only
-what it needs. Pages that were swapped out together usually come back together, in one piece.
+Pages are [encrypted one by one](../decisions/DEC-20261231-4406bf-sealed-pages.md), so a read does not need the whole message. It fetches
+[32 neighbours at a time](../decisions/DEC-20261231-83f4e1-windows-of-pages.md) and keeps the last 64 of these windows.
 
 The index takes 8 bytes for each page of a 16 MiB part of the disk, once something in that part
 is written. Each message takes another 4 KiB of memory for the list of its pages.

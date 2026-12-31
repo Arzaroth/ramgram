@@ -14,3 +14,4 @@
 - **Store**: the part that knows which message holds which page.
 - **Talk**: one conversation with an NBD client.
 - **Trim**: the guest saying it no longer needs what is there.
+- **Window**: 32 neighbours in a pack, fetched together.
