@@ -1,0 +1,85 @@
+namespace ramgram.chat
+
+/// How far away and how patient the pretend Telegram is.
+@derive(Copy)
+pub struct Weather {
+    /// Between a question and its answer.
+    trip: std.time.Duration
+    /// How long a megabyte takes. Everything shares one line.
+    megabyte: std.time.Duration
+    /// How often a message may be posted, once `burst` were posted in a row. That is at least one.
+    pace: std.time.Duration
+    burst: u64
+}
+
+/// The answer time was measured. The rest is a guess at what one account gets.
+pub const USUAL: Weather = Weather { trip: std.time.millis(52), megabyte: std.time.millis(200), pace: std.time.seconds(1), burst: 20 }
+/// For tests that are about something else.
+pub const CALM: Weather = Weather { trip: std.time.millis(0), megabyte: std.time.millis(0), pace: std.time.millis(0), burst: 1 }
+
+priv struct Room {
+    messages: Map<u64, Vec<u8>>
+    posted: u64
+    /// When the line has carried everything it was given.
+    free_at: u64
+    /// When the posts so far would be over, had they kept the pace.
+    even_at: u64
+}
+
+/// Keeps the messages in memory, with the delays and the limits of the real thing.
+pub layer Chat.Pretend(weather: Weather): Chat needs { std.sys.Clock } {
+    let room: std.sync.Shared<std.sync.Mutex<Room>> = std.sync.Shared.new_mutex<Room>(Room { messages: Map.new(), posted: 0, free_at: 0, even_at: 0 })
+
+    fn post(bytes: [u8]) -> u64 fails { ChatError } {
+        let now = std.sys.Clock.now()
+        let wait = room.with_mutex { mut r => r.ask_to_post(now, weather) }
+        if wait > 0 { fail .TooSoon { wait: std.time.nanos(wait) } }
+        std.sys.Clock.sleep(weather.trip)
+        carry(room, weather, bytes.len())
+        room.with_mutex { mut r => r.keep(bytes) }
+    }
+
+    fn fetch(message: u64, offset: u64, length: u64) -> Vec<u8> fails { ChatError } {
+        let part = room.with_mutex { mut r => r.part(message, offset, length) }
+        carry(room, weather, if part is .Some(bytes) { bytes.len() } else { 0 })
+        part ?? fail .Failed
+    }
+
+    fn delete(messages: [u64]) {
+        carry(room, weather, 0)
+        room.with_mutex { mut r => for message in messages { let _ = r.messages.remove(message) } }
+    }
+}
+
+/// Waits for the line, then for the bytes, then for the answer.
+priv fn carry(room: std.sync.Shared<std.sync.Mutex<Room>>, weather: Weather, size: u64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let long = size * weather.megabyte.ns.to_u64() / 1_000_000
+    let done = room.with_mutex { mut r => {
+        r.free_at = std.num.max(r.free_at, now) + long
+        r.free_at
+    } }
+    std.sys.Clock.sleep(std.time.nanos(done - now + weather.trip.ns.to_u64()))
+}
+
+/// How long to wait before posting, or 0 after taking a turn.
+priv fn Room.ask_to_post(mut r: Room, now: u64, weather: Weather) -> u64 {
+    let pace = weather.pace.ns.to_u64()
+    let even = std.num.max(r.even_at, now) + pace
+    let latest = now + pace * std.num.max(weather.burst, 1)
+    if even > latest { return even - latest }
+    r.even_at = even
+    0
+}
+
+priv fn Room.keep(mut r: Room, bytes: [u8]) -> u64 {
+    r.posted += 1
+    r.messages.insert(r.posted, bytes.to_vec())
+    r.posted
+}
+
+priv fn Room.part(r: Room, message: u64, offset: u64, length: u64) -> Option<Vec<u8>> {
+    let .Some(bytes) = r.messages.get_view(message) else { return .None }
+    if offset > bytes.len() || length > bytes.len() - offset { return .None }
+    .Some(bytes.slice(offset, offset + length))
+}

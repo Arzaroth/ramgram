@@ -1,0 +1,48 @@
+namespace ramgram.chat
+
+const STRICT: Weather = Weather { trip: std.time.millis(0), megabyte: std.time.millis(0), pace: std.time.seconds(1), burst: 3 }
+const NO_BURST: Weather = Weather { trip: std.time.millis(0), megabyte: std.time.millis(0), pace: std.time.seconds(1), burst: 0 }
+
+test "messages can be read in parts until they are deleted" {
+    provide { std.sys.Clock.Fixed, Chat.Pretend(CALM) } {
+        let first = Chat.post([1, 2, 3, 4])?
+        let second = Chat.post([5])?
+        assert first != second && Chat.fetch(first, 1, 2)? == [2, 3] && Chat.fetch(second, 0, 1)? == [5]
+        assert (try Chat.fetch(first, 3, 2)) == .Err(.Failed)
+        assert (try Chat.fetch(first, std.u64.MAX, 1)) == .Err(.Failed) && (try Chat.fetch(first, 1, std.u64.MAX)) == .Err(.Failed)
+        Chat.delete([first, 99])?
+        assert (try Chat.fetch(first, 0, 1)) == .Err(.Failed) && Chat.fetch(second, 0, 1)? == [5]
+    }
+}
+
+test "answers and bytes take their time" {
+    provide { std.sys.Clock.Test, Chat.Pretend(USUAL) } {
+        let message = Chat.post(Vec.filled<u8>(2_000_000, 1))?
+        assert std.sys.Clock.now() == 504_000_000
+        let _ = Chat.fetch(message, 0, 1_000_000)?
+        assert std.sys.Clock.now() == 756_000_000
+        Chat.delete([message])?
+        assert std.sys.Clock.now() == 808_000_000
+    }
+}
+
+test "posting faster than the pace has to wait" {
+    provide { std.sys.Clock.Test, Chat.Pretend(STRICT) } {
+        for _ in 0..3 { let _ = Chat.post([1])? }
+        assert (try Chat.post([1])) == .Err(.TooSoon { wait: std.time.seconds(1) })
+        std.sys.Clock.sleep(std.time.millis(400))
+        assert (try Chat.post([1])) == .Err(.TooSoon { wait: std.time.millis(600) })
+        std.sys.Clock.sleep(std.time.millis(1600))
+        for _ in 0..2 { let _ = Chat.post([1])? }
+        assert (try Chat.post([1])).is_err()
+    }
+}
+
+test "without a burst, posts still keep the pace" {
+    provide { std.sys.Clock.Test, Chat.Pretend(NO_BURST) } {
+        for _ in 0..3 {
+            let _ = Chat.post([1])?
+            std.sys.Clock.sleep(std.time.seconds(1))
+        }
+    }
+}
