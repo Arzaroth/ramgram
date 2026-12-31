@@ -1,0 +1,29 @@
+namespace ramgram.store
+
+const CHUNK: u64 = 4096
+
+/// A pack, and one of the slots in it.
+@derive(Show, Eq, Copy)
+pub struct Place { pack: u64, slot: u64 }
+
+/// Which page is where. Parts of the disk that nothing was written to take almost no memory.
+pub struct Index { priv chunks: Vec<Vec<u64>> }
+
+pub fn Index.new(pages: u64) -> Index { Index { chunks: Vec.filled<Vec<u64>>((pages + CHUNK - 1) / CHUNK, []) } }
+
+pub fn Index.find(x: Index, page: u64) -> Option<Place> {
+    if x.chunks[page / CHUNK].is_empty() { return .None }
+    let packed = x.chunks[page / CHUNK][page % CHUNK]
+    if packed == 0 { .None } else { .Some(Place { pack: (packed - 1) / SLOTS, slot: (packed - 1) % SLOTS }) }
+}
+
+pub fn Index.put(mut x: Index, page: u64, place: Place) {
+    if x.chunks[page / CHUNK].is_empty() { x.chunks[page / CHUNK] = Vec.filled<u64>(CHUNK, 0) }
+    x.chunks[page / CHUNK][page % CHUNK] = place.pack * SLOTS + place.slot + 1
+}
+
+pub fn Index.take(mut x: Index, page: u64) -> Option<Place> {
+    let place = x.find(page)
+    if place.is_some() { x.chunks[page / CHUNK][page % CHUNK] = 0 }
+    place
+}

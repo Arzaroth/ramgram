@@ -10,7 +10,8 @@ const REPLY: u32 = 0x6744_6698
 const HANDSHAKE_FLAGS: u16 = 3
 /// Flush, writes that wait for the store, trim and write zeroes.
 const EXPORT_FLAGS: u16 = 0x6d
-const PREFERRED_BLOCK: u32 = 4096
+/// Requests start and end on a multiple of this. Clients that want less read and write around it.
+pub const BLOCK: u64 = 4096
 const OPTION_MAX: u64 = 1 << 16
 /// The most bytes in one read or write that the protocol lets a client expect.
 pub const PAYLOAD_MAX: u64 = 1 << 25

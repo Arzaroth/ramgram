@@ -1,0 +1,322 @@
+namespace ramgram.store
+
+const KEY: [u8; 32] = [7; 32]
+const PACK: u64 = SLOTS * PAGE
+
+/// A channel that does what the store asks, and remembers.
+priv struct Room {
+    messages: Map<u64, Vec<u8>>
+    posted: u64
+    fetched: Vec<u64>
+    answers: Map<u64, Vec<u8>>
+    refused: Vec<u64>
+}
+
+priv fn Room.new() -> Room { Room { messages: Map.new(), posted: 0, fetched: [], answers: Map.new(), refused: [] } }
+
+priv fn Room.act(mut r: Room, mut s: Store, move step: Step) {
+    match move step {
+        .Answer { cookie, data } => r.answers.insert(cookie, data)
+        .Refuse { cookie, .. } => r.refused.push(cookie)
+        .Send { pack, bytes } => {
+            r.posted += 1
+            r.messages.insert(r.posted, bytes)
+            s.sent(pack, r.posted)
+        }
+        .Fetch { ticket, message, offset, length } => {
+            r.fetched.push(length / SEALED)
+            if r.messages.get_view(message) is .Some(bytes) { s.fetched(ticket, bytes.view_of()[std.num.min(offset, bytes.len())..std.num.min(offset + length, bytes.len())]) } else { s.unfetched(ticket) }
+        }
+        .Delete { messages } => {
+            for message in messages { let _ = r.messages.remove(message) }
+            s.deleted()
+        }
+    }
+}
+
+priv fn Room.settle(mut r: Room, mut s: Store) fails { std.crypto.AeadError } {
+    while s.next()? is .Some(step) { r.act(mut s, step) }
+}
+
+/// Pages that start with a number of their own, from `first` on.
+priv fn pages(first: u64, count: u64) -> Vec<u8> {
+    let bytes = Vec.filled<u8>(count * PAGE, 1)
+    for i in 0..count { std.bytes.store_u64_be(mut bytes.items, i * PAGE, first + i) }
+    bytes
+}
+
+priv fn write(page: u64, move data: Vec<u8>) -> ramgram.nbd.Request { .Write { cookie: page, offset: page * PAGE, data, sync: false } }
+
+priv fn read(cookie: u64, page: u64, count: u64) -> ramgram.nbd.Request { .Read { cookie, offset: page * PAGE, length: count * PAGE } }
+
+priv fn trim(page: u64, count: u64) -> ramgram.nbd.Request { .Trim { cookie: 0, offset: page * PAGE, length: count * PAGE, sync: false } }
+
+test "what was never written is empty, and costs nothing" {
+    let s = Store.new(1 << 43, KEY)?
+    s.ask(read(1, 1 << 30, 2))
+    s.ask(write(5, Vec.filled<u8>(PAGE, 0)))
+    s.ask(.Flush { cookie: 9 })
+    assert s.next()? == .Some(.Answer { cookie: 1, data: Vec.filled<u8>(2 * PAGE, 0) })
+    assert s.next()? == .Some(.Answer { cookie: 5, data: [] }) && s.next()? == .Some(.Answer { cookie: 9, data: [] })
+    assert s.next()?.is_none() && s.held == 0
+}
+
+test "pages come back from memory, and from a message once it is sent" {
+    let s = Store.new(4 * PACK, KEY)?
+    let r = Room.new()
+    s.ask(write(0, pages(0, SLOTS - 1)))
+    s.ask(read(1, 3, 1))
+    r.settle(mut s)?
+    assert r.posted == 0 && r.answers.get(1)? == pages(3, 1)
+    s.ask(write(3, pages(1000, 1)))
+    s.ask(write(SLOTS, pages(SLOTS, 1)))
+    r.settle(mut s)?
+    assert r.posted == 1 && r.messages.get(1)?.len() == SLOTS * SEALED && s.held == 0
+    s.ask(read(2, 2, 3))
+    r.settle(mut s)?
+    assert r.fetched == [3]
+    let both = pages(2, 1)
+    both.append_copy(pages(1000, 1))
+    both.append_copy(pages(4, 1))
+    assert r.answers.get(2)? == both
+}
+
+test "a request is fetched in as few pieces as its pages are in" {
+    let s = Store.new(4 * PACK, KEY)?
+    let r = Room.new()
+    s.ask(write(0, pages(0, 2 * SLOTS)))
+    r.settle(mut s)?
+    s.ask(trim(2, 1))
+    s.ask(read(1, 0, 5))
+    s.ask(read(2, SLOTS - 1, 2))
+    r.settle(mut s)?
+    assert r.fetched == [2, 2, 1, 1]
+    assert r.answers.get(1)?.slice(2 * PAGE, 3 * PAGE) == Vec.filled<u8>(PAGE, 0)
+    assert r.answers.get(2)? == pages(SLOTS - 1, 2)
+}
+
+test "nothing readable leaves, and nothing changed is believed" {
+    let s = Store.new(2 * PACK, KEY)?
+    let r = Room.new()
+    s.ask(write(0, Vec.filled<u8>(PACK, 1)))
+    r.settle(mut s)?
+    let message = r.messages.get(1)?
+    assert message.slice(0, PAGE) != Vec.filled<u8>(PAGE, 1) && message.slice(0, PAGE) != message.slice(SEALED, SEALED + PAGE)
+    message[PAGE + 1] = message[PAGE + 1] ^ 1
+    r.messages.insert(1, message.clone())
+    s.ask(read(1, 0, 1))
+    s.ask(read(2, 1, 1))
+    r.settle(mut s)?
+    assert r.refused == [1] && r.answers.get(2)? == Vec.filled<u8>(PAGE, 1)
+    r.messages.insert(1, message.slice(0, SEALED + 9))
+    s.ask(read(3, 1, 1))
+    r.settle(mut s)?
+    assert r.refused == [1, 3]
+}
+
+test "writes wait while too much is in memory" {
+    let s = Store.new(64 * PACK, KEY)?
+    let r = Room.new()
+    for i in 0..HELD_MAX + 1 { s.ask(write(i * SLOTS, pages(i * SLOTS, SLOTS))) }
+    let sends: Vec<Step> = []
+    while s.next()? is .Some(step) {
+        if step is .Send { .. } { sends.push(step) } else { r.act(mut s, step) }
+    }
+    assert sends.len() == SENDING_MAX && r.answers.len() == HELD_MAX && s.held == HELD_MAX && !s.is_full()
+    for i in 0..32u64 { s.ask(write((20 + i) * SLOTS, pages(0, SLOTS))) }
+    assert s.is_full()
+    for step in sends { r.act(mut s, step.clone()) }
+    r.settle(mut s)?
+    assert r.answers.len() == HELD_MAX + 33 && s.held == 0 && !s.is_full()
+}
+
+test "reads that are not answered yet count too" {
+    let s = Store.new(8 * PACK, KEY)?
+    let r = Room.new()
+    s.ask(write(0, pages(0, 8 * SLOTS)))
+    r.settle(mut s)?
+    for i in 0..4u64 { s.ask(read(i, 0, 8 * SLOTS)) }
+    assert !s.is_full()
+    s.ask(read(4, 0, 8 * SLOTS))
+    assert s.is_full()
+    r.messages.clear()
+    s.ask(read(5, 0, 1))
+    r.settle(mut s)?
+    assert r.refused.len() == 6 && s.waiting == 0
+    s.ask(read(6, 8 * SLOTS - 1, 1))
+    s.ask(trim(0, 8 * SLOTS))
+    s.ask(read(7, 0, 8 * SLOTS))
+    r.settle(mut s)?
+    assert s.waiting == 0
+}
+
+test "a message that could not be sent or fetched is not lost" {
+    let s = Store.new(2 * PACK, KEY)?
+    let r = Room.new()
+    s.ask(write(0, pages(0, SLOTS)))
+    let _ = s.next()?
+    let .Some(.Send { pack, bytes }) = s.next()? else { assert false; return }
+    s.unsent(pack)
+    s.ask(read(1, 0, 1))
+    r.settle(mut s)?
+    assert r.messages.get(1)? == bytes && r.answers.get(1)? == pages(0, 1)
+    s.ask(read(2, 0, 1))
+    let .Some(.Fetch { ticket, .. }) = s.next()? else { assert false; return }
+    s.unfetched(ticket)
+    s.unfetched(ticket)
+    s.fetched(ticket, [])
+    s.ask(read(3, 0, 1))
+    r.settle(mut s)?
+    assert r.refused == [2] && r.answers.get(3)? == pages(0, 1)
+}
+
+test "messages without a current page are deleted, after those who read them" {
+    let s = Store.new(200 * PACK, KEY)?
+    let r = Room.new()
+    for i in 0..130u64 {
+        s.ask(write(i * SLOTS, pages(0, SLOTS)))
+        r.settle(mut s)?
+    }
+    s.ask(read(1, 0, 1))
+    let .Some(fetch) = s.next()? else { assert false; return }
+    s.ask(trim(0, 130 * SLOTS))
+    assert s.next()? == .Some(.Answer { cookie: 0, data: [] })
+    let .Some(.Delete { messages }) = s.next()? else { assert false; return }
+    assert messages.len() == DELETE_MAX && messages[0] == 2 && s.next()?.is_none()
+    s.deleted()
+    r.act(mut s, fetch)
+    r.settle(mut s)?
+    assert r.answers.get(1)? == pages(0, 1) && r.messages.len() == DELETE_MAX && s.kept == 0
+}
+
+test "a pack that dies before it is sent never leaves" {
+    let s = Store.new(8 * PACK, KEY)?
+    let r = Room.new()
+    for i in 0..SENDING_MAX + 1 { s.ask(write(i * SLOTS, pages(0, SLOTS))) }
+    let sends: Vec<Step> = []
+    while s.next()? is .Some(step) { if step is .Send { .. } { sends.push(step) } }
+    s.ask(trim(0, 8 * SLOTS))
+    assert s.full.is_empty()
+    for step in sends {
+        if step is .Send { pack, .. } && pack == 0 { s.unsent(pack) } else { r.act(mut s, step.clone()) }
+    }
+    r.settle(mut s)?
+    assert r.posted == SENDING_MAX - 1 && r.messages.is_empty() && s.held == 0
+}
+
+/// Fills `count` packs and leaves one current page in each.
+priv fn wear_out(mut s: Store, mut r: Room, count: u64) fails { std.crypto.AeadError } {
+    for i in 0..count {
+        s.ask(write(i * SLOTS, pages(i * SLOTS, SLOTS)))
+        r.settle(mut s)?
+    }
+    for i in 0..count { s.ask(trim(i * SLOTS + 1, SLOTS - 1)) }
+}
+
+test "packing again ends, even when most of the channel cannot be read" {
+    let s = Store.new(40 * PACK, KEY)?
+    let r = Room.new()
+    s.ask(write(30 * SLOTS, pages(0, SLOTS)))
+    r.settle(mut s)?
+    let whole = r.messages.get(1)?
+    wear_out(mut s, mut r, 20)?
+    r.messages.clear()
+    r.messages.insert(1, whole)
+    r.settle(mut s)?
+    assert r.posted == 21 && r.fetched.len() == 20 && s.next()?.is_none()
+}
+
+test "packing again gives way to writes that came first" {
+    let s = Store.new(80 * PACK, KEY)?
+    let r = Room.new()
+    wear_out(mut s, mut r, 20)?
+    let fetch: Option<Step> = .None
+    while s.next()? is .Some(step) { if step is .Fetch { .. } { fetch = .Some(step) } else { r.act(mut s, step) } }
+    for i in 0..HELD_MAX { s.ask(write((40 + i) * SLOTS, pages(0, SLOTS))) }
+    r.act(mut s, fetch.unwrap_or(.Delete { messages: [] }))
+    assert s.held == HELD_MAX && s.kept == 20
+    r.settle(mut s)?
+    s.ask(read(1, 0, 1))
+    r.settle(mut s)?
+    assert r.answers.get(1)? == pages(0, 1)
+}
+
+test "old pages do not pile up in the channel" {
+    let s = Store.new(40 * PACK, KEY)?
+    let r = Room.new()
+    s.ask(write(0, pages(0, 8 * SLOTS)))
+    s.ask(write(8 * SLOTS, pages(8 * SLOTS, 8 * SLOTS)))
+    r.settle(mut s)?
+    for round in 1..12u64 {
+        for page in 0..16 * SLOTS { if page % 8 != 0 { s.ask(write(page, pages(page + round, 1))) } }
+        r.settle(mut s)?
+    }
+    assert s.kept <= 2 * 16 + SPARE && r.messages.len() == s.kept
+    s.ask(read(1, 0, 16))
+    r.settle(mut s)?
+    let got = r.answers.get(1)?
+    for page in 0..16u64 { assert std.bytes.load_u64_be(got, page * PAGE) == page + if page % 8 != 0 { 11 } else { 0 } }
+}
+
+/// The same numbers for the same seed, spread well enough for a test.
+priv fn below(mut seed: u64, limit: u64) -> u64 {
+    seed = seed ^ (seed << 13)
+    seed = seed ^ (seed >> 7)
+    seed = seed ^ (seed << 17)
+    seed % limit
+}
+
+test "whatever happens in whatever order, reads give what was written" {
+    let count = 24 * SLOTS
+    let s = Store.new(count * PAGE, KEY)?
+    let r = Room.new()
+    let seed: u64 = 0x9e37_79b9_7f4a_7c15
+    let disk = Vec.filled<u64>(count, 0)
+    let wanted: Map<u64, Vec<u64>> = Map.new()
+    let steps: Vec<Step> = []
+    let checked: u64 = 0
+    for turn in 1..12_000u64 {
+        let page = below(mut seed, count - 64)
+        let length = 1 + below(mut seed, 64)
+        match below(mut seed, 8) {
+            0 => {
+                s.ask(trim(page, length))
+                for i in page..page + length { disk[i] = 0 }
+            }
+            1 | 2 if s.writings.is_empty() => {
+                s.ask(read(turn, page, length))
+                wanted.insert(turn, disk.slice(page, page + length))
+            }
+            3 | 4 | 5 | 6 if !s.is_full() && s.writings.is_empty() => {
+                s.ask(.Write { cookie: 0, offset: page * PAGE, data: pages(turn << 16, length), sync: false })
+                for i in 0..length { disk[page + i] = (turn << 16) + i }
+            }
+            _ => {}
+        }
+        while s.next()? is .Some(step) { steps.push(step) }
+        while steps.len() > below(mut seed, 12) {
+            let at = below(mut seed, steps.len())
+            let step = steps.remove(at)?
+            let luck = below(mut seed, 64)
+            match step {
+                .Send { pack, .. } if luck < 8 => s.unsent(pack)
+                .Fetch { ticket, .. } if luck == 0 => s.unfetched(ticket)
+                _ => r.act(mut s, step)
+            }
+        }
+        for (cookie, data) in r.answers.entries() {
+            let .Some(numbers) = wanted.remove(cookie) else { continue }
+            for i in 0..numbers.len() { assert std.bytes.load_u64_be(data, i * PAGE) == numbers[i] }
+            checked += 1
+        }
+        for cookie in r.refused { let _ = wanted.remove(cookie) }
+        r.answers.clear()
+        r.refused.clear()
+    }
+    for step in steps { r.act(mut s, step.clone()) }
+    r.settle(mut s)?
+    assert checked > 1000 && s.readings.is_empty() && s.fetches.is_empty() && s.held <= 1
+    let live: u64 = 0
+    for number in disk { if number != 0 { live += 1 } }
+    assert r.messages.len() == s.kept && s.kept * SLOTS <= 2 * live + (SPARE + 2) * SLOTS
+}

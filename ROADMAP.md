@@ -13,10 +13,12 @@ follow the [glossary](brain/glossary.md), and the reasons are in the
 
 ## 1 - Pages in messages
 
-- [ ] Pack changed pages into messages of about 2 MB, with an index in memory.
+- [x] Pack changed pages into messages of about 2 MB, with an index in memory.
       _Decided: [packed, not in fixed blocks](brain/decisions/DEC-20261231-39192a-swap-in-a-channel.md)._
-- [ ] Pack again what is left of messages that hold mostly old pages.
-- [ ] Encrypt with a key that exists only in memory.
+- [x] Pack again what is left of messages that hold mostly old pages.
+      _Decided: [rarely, since sending is what is limited](brain/decisions/DEC-20261231-60864d-packs-and-old-pages.md)._
+- [x] Encrypt with a key that exists only in memory.
+      _Decided: [each page on its own](brain/decisions/DEC-20261231-4406bf-sealed-pages.md)._
 - [ ] A pretend Telegram with the delays and sending limits of the real one.
 
 ## 2 - A guest that swaps

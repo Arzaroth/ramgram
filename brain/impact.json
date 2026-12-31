@@ -1,4 +1,5 @@
 {
   "brain/architecture/shape.md": ["package.blood"],
-  "brain/features/nbd.md": ["src/nbd/*.blood", "src/serve/serve.blood"]
+  "brain/features/nbd.md": ["src/nbd/*.blood", "src/serve/serve.blood"],
+  "brain/features/pages.md": ["src/store/*.blood"]
 }

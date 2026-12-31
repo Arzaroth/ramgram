@@ -1,0 +1,357 @@
+namespace ramgram.store
+
+/// The most packs in memory. Writes wait for one to be sent after that.
+const HELD_MAX: u64 = 16
+const SENDING_MAX: u64 = 4
+/// Telegram deletes this many messages at once.
+const DELETE_MAX: u64 = 100
+/// How many packs of old pages are not worth a repack.
+const SPARE: u64 = 16
+const WAITING_MAX: u64 = 1 << 26
+
+/// Something to do for the store, or to tell the client.
+@derive(Show, Eq)
+pub enum Step {
+    Answer { cookie: u64, data: Vec<u8> }
+    Refuse { cookie: u64, why: ramgram.nbd.Refusal }
+    /// Send these bytes as a message, then call `sent` or `unsent`.
+    Send { pack: u64, bytes: Vec<u8> }
+    /// Get this part of a message, then call `fetched` or `unfetched`.
+    Fetch { ticket: u64, message: u64, offset: u64, length: u64 }
+    /// Delete these messages, then call `deleted`.
+    Delete { messages: Vec<u64> }
+}
+
+priv struct Writing {
+    cookie: u64
+    offset: u64
+    data: Vec<u8>
+    done: u64
+}
+
+priv struct Reading {
+    cookie: u64
+    data: Vec<u8>
+    left: u64
+    failed: bool
+}
+
+@derive(Copy)
+priv enum Goal {
+    Read { reading: u64, at: u64 }
+    Repack
+}
+
+@derive(Copy)
+priv struct Fetch {
+    goal: Goal
+    pack: u64
+    slot: u64
+    count: u64
+}
+
+/// A disk whose pages are in messages. It neither sends nor waits: it takes requests and what
+/// became of its steps, and gives back the next step.
+pub struct Store {
+    priv key: std.crypto.AesGcmKey
+    priv index: Index
+    priv packs: Vec<Pack>
+    priv unused: Vec<u64>
+    priv numbers: u64
+    priv filling: Option<u64>
+    priv full: Vec<u64>
+    priv held: u64
+    priv sending: u64
+    priv kept: u64
+    priv kept_live: u64
+    priv doomed: Vec<u64>
+    priv is_deleting: bool
+    priv is_repacking: bool
+    priv writings: std.VecDeque<Writing>
+    priv waiting: u64
+    priv readings: Map<u64, Reading>
+    priv fetches: Map<u64, Fetch>
+    priv tickets: u64
+    priv steps: std.VecDeque<Step>
+}
+
+/// `size` is a number of whole pages. The key has 32 bytes and must be new, since a key that
+/// was used before would seal different pages the same way.
+pub fn Store.new(size: u64, key: [u8]) -> Store fails { std.crypto.AeadError } {
+    Store {
+        key: std.crypto.AesGcmKey.new(key)?
+        index: Index.new(size / PAGE)
+        packs: []
+        unused: []
+        numbers: 0
+        filling: .None
+        full: []
+        held: 0
+        sending: 0
+        kept: 0
+        kept_live: 0
+        doomed: []
+        is_deleting: false
+        is_repacking: false
+        writings: std.VecDeque.new()
+        waiting: 0
+        readings: Map.new()
+        fetches: Map.new()
+        tickets: 0
+        steps: std.VecDeque.new()
+    }
+}
+
+/// Whether so much waits to be written or read that the client should wait too. Ask before every request.
+pub fn Store.is_full(s: Store) -> bool { s.waiting >= WAITING_MAX }
+
+/// Takes a request that fits the disk. The answer comes as a step, now or later.
+pub fn Store.ask(mut s: Store, move request: ramgram.nbd.Request) {
+    match move request {
+        .Read { cookie, offset, length } => {
+            s.waiting += length
+            s.read(cookie, offset, length)
+        }
+        .Write { cookie, offset, data, .. } => {
+            s.waiting += data.len()
+            s.writings.push_back(Writing { cookie, offset, data, done: 0 })
+        }
+        .Trim { cookie, offset, length, .. } | .Zero { cookie, offset, length, .. } => {
+            for page in offset / PAGE..(offset + length) / PAGE { s.forget(page) }
+            s.steps.push_back(.Answer { cookie, data: [] })
+        }
+        .Flush { cookie } => s.steps.push_back(.Answer { cookie, data: [] })
+    }
+    s.write()
+}
+
+/// The next thing to do, or nothing until something happens.
+pub fn Store.next(mut s: Store) -> Option<Step> fails { std.crypto.AeadError } {
+    if s.steps.pop_front() is .Some(step) {
+        if step is .Answer { data, .. } { s.waiting -= data.len() }
+        return .Some(step)
+    }
+    if s.sending < SENDING_MAX && !s.full.is_empty() {
+        let pack = s.full[0]
+        s.full = s.full.slice(1, s.full.len())
+        s.packs[pack].stage = .Sending
+        s.sending += 1
+        return .Some(.Send { pack, bytes: s.packs[pack].seal(s.key)? })
+    }
+    if !s.is_deleting && !s.doomed.is_empty() {
+        s.is_deleting = true
+        let count = std.num.min(DELETE_MAX, s.doomed.len())
+        let messages = s.doomed.slice(0, count)
+        s.doomed = s.doomed.slice(count, s.doomed.len())
+        return .Some(.Delete { messages })
+    }
+    s.repack()
+}
+
+pub fn Store.sent(mut s: Store, pack: u64, message: u64) {
+    s.packs[pack].stage = .Kept
+    s.packs[pack].message = message
+    s.packs[pack].bytes = []
+    s.sending -= 1
+    s.held -= 1
+    s.kept += 1
+    s.kept_live += s.packs[pack].live
+    s.retire(pack)
+    s.write()
+}
+
+pub fn Store.unsent(mut s: Store, pack: u64) {
+    s.packs[pack].stage = .Full
+    s.sending -= 1
+    s.full.push(pack)
+    s.retire(pack)
+    s.write()
+}
+
+pub fn Store.fetched(mut s: Store, ticket: u64, sealed: [u8]) {
+    let .Some(fetch) = s.fetches.remove(ticket) else { return }
+    s.land(fetch, s.packs[fetch.pack].open(s.key, fetch.slot, fetch.count, sealed))
+}
+
+pub fn Store.unfetched(mut s: Store, ticket: u64) {
+    let .Some(fetch) = s.fetches.remove(ticket) else { return }
+    s.land(fetch, .None)
+}
+
+pub fn Store.deleted(mut s: Store) { s.is_deleting = false }
+
+priv fn Store.read(mut s: Store, cookie: u64, offset: u64, length: u64) {
+    let data = Vec.filled<u8>(length, 0)
+    let runs: Vec<Fetch> = []
+    let reading = s.tickets
+    for i in 0..length / PAGE {
+        let .Some(place) = s.index.find(offset / PAGE + i) else { continue }
+        if !s.packs[place.pack].is_kept() {
+            let there = data.items.slice_mut(i * PAGE, (i + 1) * PAGE)
+            std.slice.copy_bytes(mut there, s.packs[place.pack].slot(place.slot))
+            continue
+        }
+        if runs.len() > 0 && continues(runs[runs.len() - 1], place, i) {
+            runs[runs.len() - 1].count += 1
+        } else {
+            runs.push(Fetch { goal: .Read { reading, at: i }, pack: place.pack, slot: place.slot, count: 1 })
+        }
+    }
+    if runs.is_empty() {
+        s.steps.push_back(.Answer { cookie, data })
+        return
+    }
+    s.tickets += 1
+    s.readings.insert(reading, Reading { cookie, data, left: runs.len(), failed: false })
+    for run in runs { s.steps.push_back(s.fetch(run)) }
+}
+
+/// Whether a page of a request comes right after those that `run` gets.
+priv fn continues(run: Fetch, place: Place, i: u64) -> bool {
+    run.pack == place.pack && run.slot + run.count == place.slot && (run.goal is .Read { at, .. } && at + run.count == i)
+}
+
+priv fn Store.fetch(mut s: Store, fetch: Fetch) -> Step {
+    let ticket = s.tickets
+    s.tickets += 1
+    s.packs[fetch.pack].readers += 1
+    s.fetches.insert(ticket, fetch)
+    .Fetch { ticket, message: s.packs[fetch.pack].message, offset: fetch.slot * SEALED, length: fetch.count * SEALED }
+}
+
+/// Uses what a fetch brought, or nothing if it failed.
+priv fn Store.land(mut s: Store, fetch: Fetch, plain: Option<std.bytes.Bytes>) {
+    match fetch.goal {
+        .Read { reading, at } => {
+            let .Some(r) = s.readings.remove(reading) else { return }
+            if plain is .Some(bytes) {
+                let there = r.data.items.slice_mut(at * PAGE, (at + fetch.count) * PAGE)
+                std.slice.copy_bytes(mut there, bytes)
+            } else {
+                r.failed = true
+            }
+            r.left -= 1
+            if r.left > 0 {
+                s.readings.insert(reading, r)
+            } else if r.failed {
+                s.waiting -= r.data.len()
+                s.steps.push_back(.Refuse { cookie: r.cookie, why: .Io })
+            } else {
+                s.steps.push_back(.Answer { cookie: r.cookie, data: r.data })
+            }
+        }
+        .Repack => {
+            s.is_repacking = false
+            if plain is .Some(bytes) {
+                for i in 0..fetch.count {
+                    if s.held < HELD_MAX && s.is_live(fetch.pack, fetch.slot + i) {
+                        s.keep(s.packs[fetch.pack].pages[fetch.slot + i], bytes.view_of()[i * PAGE..(i + 1) * PAGE])
+                    }
+                }
+            } else {
+                s.packs[fetch.pack].unreadable = true
+            }
+        }
+    }
+    s.packs[fetch.pack].readers -= 1
+    s.retire(fetch.pack)
+}
+
+/// Writes what there is room for.
+priv fn Store.write(mut s: Store) {
+    while s.writings.pop_front() is .Some(writing) {
+        let w = writing
+        while w.done < w.data.len() {
+            if s.filling.is_none() && s.held >= HELD_MAX {
+                s.writings.push_front(w)
+                return
+            }
+            s.keep((w.offset + w.done) / PAGE, w.data.view_of()[w.done..w.done + PAGE])
+            w.done += PAGE
+        }
+        s.waiting -= w.data.len()
+        s.steps.push_back(.Answer { cookie: w.cookie, data: [] })
+    }
+}
+
+priv fn Store.keep(mut s: Store, page: u64, bytes: [u8]) {
+    if std.slice.all(bytes, { b => b == 0 }) {
+        s.forget(page)
+        return
+    }
+    if s.index.find(page) is .Some(place) && s.packs[place.pack].stage == .Filling {
+        s.packs[place.pack].fill(place.slot, bytes)
+        return
+    }
+    s.forget(page)
+    let pack = s.filling ?? s.start_pack()
+    let slot = s.packs[pack].pages.len()
+    s.packs[pack].pages.push(page)
+    s.packs[pack].fill(slot, bytes)
+    s.packs[pack].live += 1
+    s.index.put(page, Place { pack, slot })
+    if slot + 1 == SLOTS {
+        s.packs[pack].stage = .Full
+        s.full.push(pack)
+        s.filling = .None
+    }
+}
+
+priv fn Store.start_pack(mut s: Store) -> u64 {
+    let fresh = Pack.new(s.numbers)
+    s.numbers += 1
+    s.held += 1
+    let pack = s.unused.pop() ?? s.packs.len()
+    if pack == s.packs.len() { s.packs.push(fresh) } else { s.packs[pack] = fresh }
+    s.filling = .Some(pack)
+    pack
+}
+
+priv fn Store.forget(mut s: Store, page: u64) {
+    let .Some(place) = s.index.take(page) else { return }
+    s.packs[place.pack].live -= 1
+    if s.packs[place.pack].is_kept() { s.kept_live -= 1 }
+    s.retire(place.pack)
+}
+
+/// Lets go of a pack once none of its pages is current and nothing uses it.
+priv fn Store.retire(mut s: Store, pack: u64) {
+    if s.packs[pack].live > 0 || s.packs[pack].readers > 0 { return }
+    match s.packs[pack].stage {
+        .Filling | .Sending => return
+        .Full => {
+            s.held -= 1
+            s.full.retain { other => other != pack }
+        }
+        .Kept => {
+            s.kept -= 1
+            s.doomed.push(s.packs[pack].message)
+        }
+    }
+    s.packs[pack].stage = .Filling
+    s.packs[pack].bytes = []
+    s.packs[pack].pages = []
+    s.unused.push(pack)
+}
+
+priv fn Store.is_live(s: Store, pack: u64, slot: u64) -> bool { s.index.find(s.packs[pack].pages[slot]) == .Some(Place { pack, slot }) }
+
+/// Fetches the pack with the fewest current pages when more than half of what is kept is old. That
+/// pack has to be mostly old itself, or packing it again would gain nothing and never end.
+priv fn Store.repack(mut s: Store) -> Option<Step> {
+    let is_busy = s.is_repacking || s.sending > 0 || !s.writings.is_empty()
+    if is_busy || s.kept * SLOTS <= 2 * s.kept_live + SPARE * SLOTS { return .None }
+    let worst: Option<u64> = .None
+    for i in 0..s.packs.len() {
+        if !s.packs[i].is_kept() || s.packs[i].unreadable || s.packs[i].live == 0 || 2 * s.packs[i].live >= SLOTS { continue }
+        if worst is .Some(w) && s.packs[w].live <= s.packs[i].live { continue }
+        worst = .Some(i)
+    }
+    let pack = worst?
+    let first: u64 = 0
+    while !s.is_live(pack, first) { first += 1 }
+    let last = SLOTS - 1
+    while !s.is_live(pack, last) { last -= 1 }
+    s.is_repacking = true
+    .Some(s.fetch(Fetch { goal: .Repack, pack, slot: first, count: last - first + 1 }))
+}

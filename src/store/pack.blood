@@ -1,0 +1,71 @@
+namespace ramgram.store
+
+const PAGE: u64 = ramgram.nbd.BLOCK
+const TAG: u64 = 16
+/// The size of a page in a message.
+pub const SEALED: u64 = PAGE + TAG
+/// How many pages go into a message of 2 MiB, the most that fits in four parts of an upload.
+pub const SLOTS: u64 = (1 << 21) / SEALED
+
+@derive(Show, Eq, Copy)
+enum Stage {
+    Filling
+    Full
+    Sending
+    Kept
+}
+
+/// Pages that travel together. Its number is never used again, unlike its place in the store.
+struct Pack {
+    number: u64
+    stage: Stage
+    /// Which message has it, once it is kept.
+    message: u64
+    /// The page in each slot, whether it is still current or not.
+    pages: Vec<u64>
+    live: u64
+    readers: u64
+    unreadable: bool
+    /// What is in the slots, until a message has it.
+    bytes: Vec<u8>
+}
+
+fn Pack.new(number: u64) -> Pack {
+    Pack { number, stage: .Filling, message: 0, pages: Vec.with_capacity<u64>(SLOTS), live: 0, readers: 0, unreadable: false, bytes: Vec.filled<u8>(SLOTS * PAGE, 0) }
+}
+
+fn Pack.slot(p: Pack, slot: u64) -> [u8] { p.bytes.view_of()[slot * PAGE..(slot + 1) * PAGE] }
+
+fn Pack.fill(mut p: Pack, slot: u64, bytes: [u8]) {
+    let there = p.bytes.items.slice_mut(slot * PAGE, (slot + 1) * PAGE)
+    let _ = std.slice.copy_bytes(mut there, bytes)
+}
+
+fn Pack.is_kept(p: Pack) -> bool { p.stage == .Kept }
+
+/// The number of the pack and the slot, so that no two pages are ever sealed with the same one.
+priv fn nonce(number: u64, slot: u64) -> [u8; 12] {
+    let n: [u8; 12] = [0; 12]
+    std.bytes.store_u64_be_slice(mut n, 0, number)
+    std.bytes.store_u32_be_slice(mut n, 8, slot.to_u32())
+    n
+}
+
+fn Pack.seal(p: Pack, key: std.crypto.AesGcmKey) -> Vec<u8> fails { std.crypto.AeadError } {
+    let sealed = Vec.filled<u8>(p.pages.len() * SEALED, 0)
+    for slot in 0..p.pages.len() {
+        let there = sealed.items.slice_mut(slot * SEALED, (slot + 1) * SEALED)
+        key.seal_into(nonce(p.number, slot), [], p.slot(slot), mut there)?
+    }
+    sealed
+}
+
+/// The pages from `slot` on, if `sealed` really is what was sent.
+fn Pack.open(p: Pack, key: std.crypto.AesGcmKey, slot: u64, count: u64, sealed: [u8]) -> Option<std.bytes.Bytes> {
+    if sealed.len() != count * SEALED { return .None }
+    let plain = std.bytes.Bytes.with_capacity(count * PAGE)
+    for i in 0..count {
+        key.open(nonce(p.number, slot + i), [], sealed[i * SEALED..(i + 1) * SEALED], mut plain) catch { _ => return .None }
+    }
+    .Some(plain)
+}

@@ -32,7 +32,7 @@ fn Talk.request(mut t: Talk) -> Step fails { TalkError } {
         return .Unfinished
     }
     let allowed = if command == ZERO { SYNC | NO_HOLE } else { SYNC }
-    if flags & ~allowed != 0 || command == READ && length > PAYLOAD_MAX { return t.refused(cookie, .Invalid) }
+    if flags & ~allowed != 0 || command == READ && length > PAYLOAD_MAX || (offset | length) % BLOCK != 0 { return t.refused(cookie, .Invalid) }
     if offset > t.size || length > t.size - offset {
         return t.refused(cookie, if command == WRITE || command == ZERO { .NoSpace } else { .Invalid })
     }
