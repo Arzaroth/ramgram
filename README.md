@@ -41,8 +41,8 @@ mise install
 mise x -- .repo/test
 ```
 
-Coverage needs kcov from your system and is skipped without it. [AGENTS.md](AGENTS.md)
-has the rules and [the brain](brain/BRAIN.md) explains the design.
+Coverage needs kcov from your system and is skipped without it. PRs are timed with
+`mise x -- blood run bench.talk.main`. [AGENTS.md](AGENTS.md) has the rules and [the brain](brain/BRAIN.md) explains the design.
 
 ## Licence
 
