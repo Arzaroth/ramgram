@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="The Telegram plane on a disc whose lower edge is the gold connector of a memory stick">
+  <defs>
+    <linearGradient id="blue" x2="0" y2="1"><stop stop-color="#37aee2"/><stop offset="1" stop-color="#1e88d2"/></linearGradient>
+    <linearGradient id="gold" x2="0" y2="1"><stop stop-color="#ffd75e"/><stop offset="1" stop-color="#f0a818"/></linearGradient>
+    <clipPath id="disc"><path d="M182.4 464A232 232 0 1 1 329.6 464H290.8V426.0A12.0 12.0 0 0 0 266.8 426.0V464z"/></clipPath>
+  </defs>
+  <path fill="url(#blue)" d="M182.4 464A232 232 0 1 1 329.6 464H290.8V426.0A12.0 12.0 0 0 0 266.8 426.0V464z"/>
+  <path clip-path="url(#disc)" fill="url(#gold)" d="M84.1 388h36.7V466h-36.7zM129.8 388h36.7V466h-36.7zM175.5 388h36.7V466h-36.7zM221.2 388h36.7V466h-36.7zM299.8 388h36.7V466h-36.7zM345.5 388h36.7V466h-36.7zM391.2 388h36.7V466h-36.7z"/>
+  <path fill="#fff" transform="translate(1 -14) translate(238 239) scale(1.06) translate(-238 -239)" d="M135.6 225.7C199.7 197.7 242.5 179.3 263.9 170.4 325 145 337.7 140.6 345.9 140.4 347.8 140.4 351.8 140.9 354.5 143 356.7 144.8 357.3 147.3 357.6 149 357.9 150.6 358.3 154.6 358 157.6 354.6 192.4 340.3 276.8 333 315.8 330 332.3 323.9 337.8 318 338.4 305.2 339.5 295.6 329.9 283.1 321.8 263.8 309.1 252.9 301.2 234.1 288.8 212.4 274.5 226.4 266.6 238.8 253.8 242.1 250.4 298.3 199.2 299.4 194.6 299.6 194 299.7 191.8 298.4 190.7 297.1 189.5 295.2 189.9 293.8 190.2 291.9 190.7 261 211.1 201 251.6 192.3 257.6 184.3 260.5 177.2 260.4 169.3 260.2 154.2 255.9 143 252.3 129.2 247.8 118.3 245.4 119.2 237.8 119.7 233.9 125.2 229.8 135.6 225.7Z"/>
+</svg>
