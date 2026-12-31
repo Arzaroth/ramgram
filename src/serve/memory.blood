@@ -1,0 +1,25 @@
+namespace ramgram.serve
+
+/// A disk in this program's own memory.
+pub struct Memory { priv bytes: Vec<u8> }
+
+pub fn Memory.new(size: u64) -> Memory { Memory { bytes: Vec.filled<u8>(size, 0) } }
+
+pub fn Memory.size(m: Memory) -> u64 { m.bytes.len() }
+
+pub fn Memory.serve(mut m: Memory, mut talk: ramgram.nbd.Talk, request: ramgram.nbd.Request) {
+    match request {
+        .Read { cookie, offset, length } => talk.answer(cookie, m.bytes.view_of()[offset..offset + length])
+        .Write { cookie, offset, data, .. } => {
+            let there = m.bytes.items.slice_mut(offset, offset + data.len())
+            std.slice.copy_bytes(mut there, data)
+            talk.answer(cookie, [])
+        }
+        .Trim { cookie, offset, length, .. } | .Zero { cookie, offset, length, .. } => {
+            let there = m.bytes.items.slice_mut(offset, offset + length)
+            std.slice.fill(mut there, 0)
+            talk.answer(cookie, [])
+        }
+        .Flush { cookie } => talk.answer(cookie, [])
+    }
+}

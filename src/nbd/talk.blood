@@ -72,6 +72,9 @@ pub fn Talk.hear(mut t: Talk, bytes: [u8]) { t.heard.push_bytes(bytes) }
 /// What to send now. It is handed out once.
 pub fn Talk.take(mut t: Talk) -> std.bytes.Bytes { std.mem.replace(mut t.said, std.bytes.Bytes.new()) }
 
+/// How many bytes `take` would give. Send them before they pile up.
+pub fn Talk.waiting(t: Talk) -> u64 { t.said.len() }
+
 /// Whether the client said goodbye. Send what is left and close.
 pub fn Talk.is_over(t: Talk) -> bool { t.phase == .Over }
 
