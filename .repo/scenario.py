@@ -53,10 +53,16 @@ def install(root=Path(".")):
 def prepare(root):
     """Both sides run the measured bench of the head, since the base may have another one or none.
     The other benches stay behind, for they may need code that the base does not have."""
-    shutil.rmtree(root / "bench", ignore_errors=True)
-    (root / "bench").mkdir()
-    for file in ("bench/package.blood", "bench/talk.blood", "workspace.blood", "package.lock"):
-        shutil.copy(file, root / file)
+    bench = root / "bench"
+    manifest = bench / "package.blood"
+    if not manifest.exists():
+        bench.mkdir(exist_ok=True)
+        for file in ("bench/package.blood", "workspace.blood", "package.lock"):
+            shutil.copy(file, root / file)
+    for source in bench.rglob("*.blood"):
+        if source != manifest:
+            source.unlink()
+    shutil.copy("bench/talk.blood", bench)
     blood = install(root)
     subprocess.run([blood, "build", "bench.talk.main", "-o", "target/bench"], cwd=root, check=True)
     return [f"{root}/target/bench"]

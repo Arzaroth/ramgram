@@ -3,5 +3,5 @@ Package {
     version: "0.1.0"
     entry: "ramgram.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
-    deps: [Dep { name: "telegore", source: .Git { url: "https://github.com/Arzaroth/telegore.git", rev: "ecdebf1cf23bdf5e7b9c9620906c29497af221b8" }, caps: [.Clock, .Net, .Random] }]
+    deps: [Dep { name: "telegore", source: .Git { url: "https://github.com/Arzaroth/telegore.git", tag: "v0.1.0" }, caps: [.Clock, .Net, .Random] }]
 }
