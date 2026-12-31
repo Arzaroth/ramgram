@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+.repo/linker
+blood test
+if command -v kcov >/dev/null; then
+  .repo/coverage
+else
+  echo "coverage: skipped, kcov is not installed" >&2
+fi

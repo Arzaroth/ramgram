@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fails on Linux when a program is not linked with the LLD that mise pins.
+set -euo pipefail
+[[ $(uname -s) == Linux ]] || exit 0
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+pinned=$(sed -n 's/^"conda:lld" = .*version = "\([^"]*\)".*/\1/p' .mise.toml)
+printf 'Package { name: "empty" }\n' > "$work/package.blood"
+printf 'namespace empty\n\npub fn main() {}\n' > "$work/main.blood"
+(cd "$work" && blood build empty.main --dev -o program)
+linker=$(readelf -p .comment "$work/program" | grep -o 'Linker: .*' || true)
+if [[ -z $pinned || $linker != "Linker: LLD $pinned "* ]]; then
+  echo "linked with '$linker' and not with the pinned LLD '$pinned'" >&2
+  exit 1
+fi
