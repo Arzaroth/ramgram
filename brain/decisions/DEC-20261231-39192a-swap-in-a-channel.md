@@ -18,7 +18,7 @@
 
 **Where** `package.blood`, `src/nbd/*.blood`
 
-**Tests** `src/nbd/talk_tests.blood` covers the part that exists. The rest is planned.
+**Tests** `src/nbd/talk_tests.blood` covers the disk, `src/store/store_tests.blood` the packs and `src/chat/telegram_tests.blood` the channel.
 
 **Evidence** A Python prototype with blocks of a fixed size ran Python in a guest that had to swap.
 

@@ -8,7 +8,7 @@
 
 **When** 2026-12-31
 
-**What** What keeps the messages is a service with three calls: post, fetch and delete. For now the only one is a pretend Telegram that keeps them in the memory of ramgram. An answer takes 52 ms, everything shares a line of 5 MB/s, and after 20 posts in a row only one a second is let through. Tests about something else turn all that off. The program says that it is pretending.
+**What** What keeps the messages is a service with three calls: post, fetch and delete. Unless someone asks for [the real one](DEC-20261231-d5ceb3-real-telegram-chat.md), it is a pretend Telegram that keeps them in the memory of ramgram. An answer takes 52 ms, everything shares a line of 5 MB/s, and after 20 posts in a row only one a second is let through. Tests about something else turn all that off. The program says that it is pretending.
 
 **Why** Without the delays, a benchmark would measure the memory of the host. Trying things out must not cost anyone their account.
 

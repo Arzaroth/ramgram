@@ -2,5 +2,6 @@
   "brain/architecture/shape.md": ["package.blood", "src/chat/*.blood", "src/serve/crew.blood"],
   "brain/features/nbd.md": ["src/nbd/*.blood", "src/serve/serve.blood"],
   "brain/features/pages.md": ["src/store/*.blood"],
+  "brain/features/telegram.md": ["src/chat/telegram.blood", "src/account/*.blood", "bench/telegram.blood"],
   "brain/features/guest.md": ["guest/*"]
 }
