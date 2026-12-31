@@ -12,13 +12,101 @@ test "what is no whole number of pages is no size" {
 }
 
 test "the command line asks for a socket and a size" {
-    let .Serve { socket, size } = cli.parse<Command>(["serve", "/tmp/s", "--size", "8M"])?
-    assert socket == "/tmp/s" && size.bytes == 8 << 20
+    assert cli.parse<Command>(["serve", "/tmp/s", "--size", "8M"])? is .Serve { socket, size, telegram: false } && socket == "/tmp/s" && size.bytes == 8 << 20
+    assert cli.parse<Command>(["serve", "/tmp/s", "-s", "8M", "--telegram"])? is .Serve { telegram: true, .. }
     assert (try cli.parse<Command>(["serve", "/tmp/s", "-s", "8X"])) is .Err(refused) && refused.code == 2 && refused.message.contains("multiple of 4K")
 }
 
+/// Answers with these words, one after the other.
+layer Reciter(words: str, said: std.sync.Atomic<u64>): ramgram.account.Asker {
+    fn ask(_what: str) -> str { words.split("|").get_cloned(said.fetch_add(1, .Relaxed)) ?? "" }
+}
+
+priv fn serving(telegram: bool) -> Command { .Serve { socket: "/dev/null/disk", size: Size { bytes: PAGE }, telegram } }
+
 test "a socket that cannot be made ends the program" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks } {
-        assert run(.Serve { socket: "/dev/null/disk", size: Size { bytes: PAGE } }) == 1
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)) } {
+        assert run(serving(false), "/dev/null/account", ramgram.chat.options(0), .None) == 1
+    }
+}
+
+test "an account is made, used by one at a time and given up" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("x|-1|1|hash|1|hash|+999|1|secret|1|hash|+999|1|1|hash|+999|1|1|hash|+999|1|1|hash|+999|1", std.sync.Atomic.new(0)) } {
+        let folder = std.r#test.TempDir.with_prefix("account")?
+        defer std.r#test.TempDir.close(move folder)?
+        let path = std.path.join(folder.path(), "new/ramgram/account")
+        let hall = ramgram.chat.new_hall()
+        defer std.sync.Shared.release_mutex(move hall)
+        let (listener, port) = ramgram.chat.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let usual = ramgram.chat.options_at(port)
+        scope {
+            let server = fork { ramgram.chat.host(listener, hall) }
+            defer std.tasks.Task.cancel(move server)
+            assert run(serving(true), path, usual, .None) == 1 && run(.Logout {}, path, usual, .None) == 1
+            assert run(.Login {}, path, usual, .None) == 1 && !logs_in(path, usual) && run(.Login {}, path, usual, .None) == 1
+            ramgram.chat.refuse(hall, ramgram.chat.SIGN_IN, 401, "SESSION_PASSWORD_NEEDED")
+            assert !logs_in(path, usual) && ramgram.chat.times(hall, ramgram.chat.GET_PASSWORD) == 2
+            ramgram.chat.refuse(hall, ramgram.chat.CREATE_CHANNEL, 400, "CHANNELS_TOO_MUCH")
+            assert !logs_in(path, usual) && !std.sys.Fs.exists(path)? && ramgram.chat.times(hall, ramgram.chat.LOG_OUT) == 1
+            ramgram.chat.refuse(hall, ramgram.chat.CREATE_CHANNEL, 0, "")
+            assert !logs_in(path, usual) && ramgram.chat.times(hall, ramgram.chat.LOG_OUT) == 2
+            ramgram.chat.refuse(hall, ramgram.chat.SIGN_IN, 400, "PHONE_NUMBER_UNOCCUPIED")
+            assert !logs_in(path, usual)
+            assert logs_in(path, usual) && std.sys.Fs.exists(path)? && !logs_in(path, usual)
+            let kept = std.sys.Fs.read(path)?
+            assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600 && std.sys.Fs.stat(std.path.parent(path)?)?.mode & 0o777 == 0o700
+
+            let lock = std.sys.Fs.lock_path(path)?
+            assert run(serving(true), path, usual, .None) == 1 && ramgram.chat.times(hall, ramgram.chat.GET_HISTORY) == 0
+            std.sys.Fs.Lock.release(move lock)
+            ramgram.chat.leave_behind(hall, 3)
+            assert run(serving(true), path, usual, .None) == 1 && ramgram.chat.stored(hall) == 0
+
+            let refusals: Vec<(i32, str)> = [(420, "FLOOD_WAIT_99"), (400, "CHANNEL_TOO_LARGE")]
+            for (code, reason) in refusals {
+                ramgram.chat.refuse(hall, ramgram.chat.DELETE_CHANNEL, code, reason)
+                assert run(.Logout {}, path, usual, .None) == 1 && std.sys.Fs.exists(path)?
+            }
+            assert run(.Logout {}, path, usual, .None) == 0 && !std.sys.Fs.exists(path)? && ramgram.chat.times(hall, ramgram.chat.LOG_OUT) == 3
+            let gone: Vec<(i32, str)> = [(400, "CHANNEL_INVALID"), (401, "AUTH_KEY_UNREGISTERED")]
+            for (code, reason) in gone {
+                std.sys.Fs.write(path, kept)?
+                ramgram.chat.refuse(hall, ramgram.chat.DELETE_CHANNEL, code, reason)
+                assert run(.Logout {}, path, usual, .None) == 0 && !std.sys.Fs.exists(path)?
+            }
+            assert ramgram.chat.times(hall, ramgram.chat.LOG_OUT) == 4
+
+            std.sys.Fs.write(path, [1, 2, 255])?
+            assert run(serving(true), path, usual, .None) == 1
+        }
+    }
+}
+
+priv fn logs_in(path: str, usual: telegore.Options) -> bool needs { Machine, std.tasks.Tasks } { run(.Login {}, path, usual, .Some(ramgram.chat.known())) == 0 }
+
+test "without a command the program explains itself" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)) } { assert obey() != 0 }
+}
+
+test "a login that cannot be kept is undone" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("1|hash|+999|1", std.sync.Atomic.new(0)) } {
+        let folder = std.r#test.TempDir.with_prefix("account")?
+        defer std.r#test.TempDir.close(move folder)?
+        let hall = ramgram.chat.new_hall()
+        defer std.sync.Shared.release_mutex(move hall)
+        let (listener, port) = ramgram.chat.listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        scope {
+            let server = fork { ramgram.chat.host(listener, hall) }
+            defer std.tasks.Task.cancel(move server)
+            let kept: Option<()> = try { ramgram.account.log_in(std.path.join(folder.path(), "missing/account"), ramgram.chat.options_at(port), .Some(ramgram.chat.known()))? }
+            assert kept.is_none()
+            assert ramgram.chat.times(hall, ramgram.chat.DELETE_CHANNEL) == 1 && ramgram.chat.times(hall, ramgram.chat.LOG_OUT) == 1
+        }
+        let mine = std.path.join(folder.path(), "open")
+        std.sys.Fs.create_dir_mode(mine, 0o700)?
+        assert ramgram.account.make_folder(std.path.join(mine, "account"))?
+        assert run(.Login {}, "/tmp/account", ramgram.chat.options_at(port), .None) == 1 && !std.sys.Fs.exists("/tmp/account")?
     }
 }

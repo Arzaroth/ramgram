@@ -1,0 +1,21 @@
+namespace ramgram.account
+
+test "an account comes back from its file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let folder = std.r#test.TempDir.with_prefix("account")?
+        defer std.r#test.TempDir.close(move folder)?
+        let path = std.path.join(folder.path(), "account")
+        let mine = Account { api_id: 7, identity: ramgram.chat.known(), channel_id: 9, access_hash: -90 }
+        mine.save(path)?
+        assert Account.load(path)? is .Some(kept) && kept.api_id == 7 && kept.identity.to_bytes() == mine.identity.to_bytes() && kept.channel() == mine.channel()
+        let text = std.sys.Fs.read_text(path)?
+        for bad in ["", "{}", text.replace("AAAA", "AAAB"), text.replace("\"identity\":\"", "\"identity\":\"*"), "{\"api_id\":1,\"identity\":\"AAAA\",\"channel_id\":1,\"access_hash\":1}"] {
+            std.sys.Fs.write(path, std.bytes.of_str(bad))?
+            assert Account.load(path)?.is_none()
+        }
+    }
+}
+
+test "the account has its usual place" {
+    provide { std.sys.Env.Empty } { assert usual_path() == "/var/lib/ramgram/account" }
+}

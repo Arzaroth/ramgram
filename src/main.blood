@@ -12,28 +12,129 @@ pub enum Command {
         /// How large the disk is, such as 512M or 8G.
         @cli.Command(short: "s")
         size: Size
+        /// Keep the pages in your Telegram account. Without this they stay in memory.
+        telegram: bool
     }
+    /// Sign in to Telegram and make a private channel for the pages.
+    Login {}
+    /// Delete the channel and sign out of Telegram.
+    Logout {}
 }
 
-bundle Machine = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Unix }
+bundle Machine = { telegore.Network, std.sys.Fs, std.sys.Stdio, std.sys.Unix, ramgram.account.Asker }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, Machine } {
-    provide { std.tasks.PoolTasks } { cli.run<Command>() { command => run(command) } }
+priv enum Trouble {
+    NoAccount
+    HasAccount
+    Damaged
+    InUse
+    Exposed
 }
 
-/// Carries out a command and gives the exit status.
-fn run(command: Command) -> u8 needs { Machine, std.tasks.Tasks } {
-    let .Serve { socket, size } = command
-    provide { ramgram.chat.Chat.Pretend(ramgram.chat.USUAL) } {
-        try {
-            let store = ramgram.store.Store.new(size.bytes, std.sys.Random.bytes(32)?)?
-            std.sys.Stdio.eprintln("ramgram: only pretending to use Telegram, messages stay in memory")
-            ramgram.serve.serve(socket, move store)?
-        } catch {
-            std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("ramgram: $path: ${kind.message()}")
-            std.tasks.Cancelled => std.sys.Stdio.eprintln("ramgram: stopped")
-            _ => std.sys.Stdio.eprintln("ramgram: there is no key to encrypt with")
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty, std.sys.Unix } {
+    provide { std.tasks.PoolTasks, ramgram.account.Asker.Terminal } { obey() }
+}
+
+fn obey() -> u8 needs { std.sys.Env, std.sys.Process, std.tasks.Tasks, Machine } {
+    let path = ramgram.account.usual_path()
+    cli.run<Command>() { command => run(command, path, ramgram.chat.options(0), .None) }
+}
+
+/// Carries out a command and gives the exit status. The account is kept at `path`. `identity` is one
+/// to sign in with instead of a new one.
+fn run(command: Command, path: str, usual: telegore.Options, identity: Option<telegore.Identity>) -> u8 needs { Machine, std.tasks.Tasks } {
+    try {
+        match command {
+            .Serve { socket, size, telegram: false } => provide { ramgram.chat.Chat.Pretend(ramgram.chat.USUAL) } {
+                say("only pretending to use Telegram, messages stay in memory")
+                offer(socket, size)?
+            }
+            .Serve { socket, size, .. } => serve_on_telegram(socket, size, path, usual)?
+            .Login {} => {
+                log_in(path, usual, identity)?
+                return 0
+            }
+            .Logout {} => {
+                log_out(path, usual)?
+                return 0
+            }
         }
+    } catch {
+        std.sys.IoError { path: at, kind } => say("$at: ${kind.message()}")
+        std.tasks.Cancelled => say("stopped")
+        std.os.Errno { .. } => say("there is no key to encrypt with")
+        Trouble.NoAccount => say("there is no account yet, run `ramgram login` first")
+        Trouble.HasAccount => say("there is an account already, `ramgram logout` removes it")
+        Trouble.Damaged => say("$path is damaged. Delete it, and end the session in Telegram's settings")
+        Trouble.InUse => say("another ramgram is using this account")
+        Trouble.Exposed => say("others can write to the folder of $path")
+        ramgram.account.LoginError.NoAccount => say("nobody has a Telegram account with this number")
+        ramgram.account.LoginError.BadId => say("that is no api_id")
+        telegore.Error.Refused { code, reason } => say(ramgram.chat.said(.Refused { code, reason }))
+        telegore.Error.TimedOut | telegore.Error.Link { .. } => say("Telegram cannot be reached")
+        _ => say("Telegram said something that ramgram does not understand")
     }
     1
+}
+
+priv fn say(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("ramgram: $what") }
+
+priv fn offer(socket: str, size: Size) needs { Machine, std.tasks.Tasks, ramgram.chat.Chat } fails { std.crypto.AeadError, std.os.Errno, std.sys.IoError, std.tasks.Cancelled } {
+    ramgram.serve.serve(socket, ramgram.store.Store.new(size.bytes, std.sys.Random.bytes(32)?)?)?
+}
+
+/// The account, which nobody else changes until the lock is released.
+priv fn held_account(path: str) -> (std.sys.Fs.Lock, ramgram.account.Account) needs { std.sys.Fs } fails { Trouble, std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { fail .NoAccount }
+    let lock = hold(path)?
+    errdefer std.sys.Fs.Lock.release(move lock)
+    if !std.sys.Fs.exists(path)? { fail .NoAccount }
+    let account = ramgram.account.Account.load(path)? ?? fail .Damaged
+    (move lock, account)
+}
+
+/// The only one to use the account until the lock is released. Another would delete the messages of
+/// this one.
+priv fn hold(path: str) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { Trouble, std.sys.IoError } {
+    match std.sys.Fs.try_lock_path(path)? {
+        .Some(lock) => lock
+        .None => fail .InUse
+    }
+}
+
+priv fn log_in(path: str, usual: telegore.Options, identity: Option<telegore.Identity>) needs { Machine } fails { Trouble, ramgram.account.LoginError, telegore.Error, std.sys.IoError } {
+    if !ramgram.account.make_folder(path)? { fail .Exposed }
+    let lock = hold(path)?
+    defer std.sys.Fs.Lock.release(move lock)
+    if std.sys.Fs.exists(path)? { fail .HasAccount }
+    ramgram.account.log_in(path, usual, identity)?
+    say("signed in, and made a private channel for the pages")
+}
+
+priv fn log_out(path: str, usual: telegore.Options) needs { Machine } fails { Trouble, telegore.Error, std.sys.IoError } {
+    let (lock, account) = held_account(path)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let is_deleted = ramgram.account.log_out(path, options_for(account, usual), account)?
+    say(if is_deleted { "the channel is gone and you are signed out" } else { "the session was over already. Delete the channel called ramgram in Telegram yourself" })
+}
+
+priv fn serve_on_telegram(socket: str, size: Size, path: str, usual: telegore.Options) needs { Machine, std.tasks.Tasks } fails { Trouble, telegore.Error, std.crypto.AeadError, std.os.Errno, std.sys.IoError, std.tasks.Cancelled } {
+    let (lock, account) = held_account(path)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let options = options_for(account, usual)
+    clean_up(options, account)?
+    provide { ramgram.chat.Chat.Telegram(options, account.identity, account.channel()) } { offer(socket, size)? }
+}
+
+priv fn options_for(account: ramgram.account.Account, usual: telegore.Options) -> telegore.Options {
+    let options = usual.clone()
+    options.api_id = account.api_id
+    options
+}
+
+priv fn clean_up(options: telegore.Options, account: ramgram.account.Account) needs { Machine } fails { telegore.Error } {
+    let client = telegore.Client.connect(options, .Some(account.identity.clone()))?
+    defer telegore.Client.close(move client)
+    let old = ramgram.chat.empty(mut client, account.channel())?
+    if old > 0 { say("deleted $old messages of an earlier run") }
 }

@@ -25,7 +25,11 @@ FUNCTION = re.compile(r"^(\s*)(?:pub |priv )?fn .*\{")
 CLAUSE = re.compile(r"\b(?:needs|fails|from) \{[^}]*\}")
 PER_PART = 60
 # What a program does not get by itself, and what to provide for it.
-PROVIDED = {"std.tasks.Tasks": "std.tasks.PoolTasks", "ramgram.chat.Chat": "ramgram.chat.Chat.Pretend(ramgram.chat.CALM)"}
+PROVIDED = {
+    "std.tasks.Tasks": "std.tasks.PoolTasks",
+    "ramgram.chat.Chat": "ramgram.chat.Chat.Pretend(ramgram.chat.CALM)",
+    "ramgram.account.Asker": "ramgram.account.Asker.Terminal",
+}
 PROVIDE = re.compile(r"\bprovide \{ (.*?) \} \{")
 USUAL = re.compile(r"std\.sys\.(\w+\.Live|System\w+)|std\.tasks\.PoolTasks")
 
