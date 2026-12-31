@@ -6,6 +6,8 @@ const TAG: u64 = 16
 pub const SEALED: u64 = PAGE + TAG
 /// How many pages go into a message of 2 MiB, the most that fits in four parts of an upload.
 pub const SLOTS: u64 = (1 << 21) / SEALED
+/// How many neighbours are fetched together.
+pub const WINDOW: u64 = 32
 
 @derive(Show, Eq, Copy)
 enum Stage {
