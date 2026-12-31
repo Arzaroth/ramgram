@@ -125,6 +125,8 @@ test "writes wait while too much is in memory" {
     assert sends.len() == SENDING_MAX && r.answers.len() == HELD_MAX && s.held == HELD_MAX && !s.is_full()
     for i in 0..32u64 { s.ask(write((20 + i) * SLOTS, pages(0, SLOTS))) }
     assert s.is_full()
+    s.ask(write(9999, []))
+    assert s.next()? == .Some(.Answer { cookie: 9999, data: [] })
     for step in sends { r.act(mut s, step.clone()) }
     r.settle(mut s)?
     assert r.answers.len() == HELD_MAX + 33 && s.held == 0 && !s.is_full()
@@ -148,6 +150,30 @@ test "reads that are not answered yet count too" {
     s.ask(read(7, 0, 8 * SLOTS))
     r.settle(mut s)?
     assert s.waiting == 0
+}
+
+test "a client does not get the answers of the one before" {
+    let s = Store.new((HELD_MAX + 3) * PACK, KEY)?
+    let r = Room.new()
+    s.ask(write(0, pages(0, SLOTS)))
+    r.settle(mut s)?
+    r.answers.clear()
+    s.ask(read(1, 0, 1))
+    let .Some(fetch) = s.next()? else { assert false; return }
+    s.ask(read(2, SLOTS, 1))
+    s.ask(read(3, 1, 1))
+    for i in 1..HELD_MAX + 2 { s.ask(write(i * SLOTS, pages(i * SLOTS, SLOTS))) }
+    assert s.owes()
+    s.leave()
+    assert !s.owes()
+    r.act(mut s, fetch)
+    r.settle(mut s)?
+    assert r.answers.is_empty() && r.refused.is_empty() && s.waiting == 0
+    s.ask(read(4, HELD_MAX * SLOTS, 1))
+    s.ask(read(5, (HELD_MAX + 1) * SLOTS, 1))
+    r.settle(mut s)?
+    assert r.answers.get(4)? == pages(HELD_MAX * SLOTS, 1) && !s.owes()
+    assert r.answers.get(5)? == Vec.filled<u8>(PAGE, 0)
 }
 
 test "a message that could not be sent or fetched is not lost" {

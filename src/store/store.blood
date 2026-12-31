@@ -30,6 +30,7 @@ priv struct Writing {
 }
 
 priv struct Reading {
+    visit: u64
     cookie: u64
     data: Vec<u8>
     left: u64
@@ -53,6 +54,7 @@ priv struct Fetch {
 /// A disk whose pages are in messages. It neither sends nor waits: it takes requests and what
 /// became of its steps, and gives back the next step.
 pub struct Store {
+    priv size: u64
     priv key: std.crypto.AesGcmKey
     priv index: Index
     priv packs: Vec<Pack>
@@ -73,12 +75,16 @@ pub struct Store {
     priv fetches: Map<u64, Fetch>
     priv tickets: u64
     priv steps: std.VecDeque<Step>
+    /// Goes up when a client leaves, so that its answers do not reach the next one.
+    priv visit: u64
+    priv owed: u64
 }
 
 /// `size` is a number of whole pages. The key has 32 bytes and must be new, since a key that
 /// was used before would seal different pages the same way.
 pub fn Store.new(size: u64, key: [u8]) -> Store fails { std.crypto.AeadError } {
     Store {
+        size
         key: std.crypto.AesGcmKey.new(key)?
         index: Index.new(size / PAGE)
         packs: []
@@ -99,19 +105,28 @@ pub fn Store.new(size: u64, key: [u8]) -> Store fails { std.crypto.AeadError } {
         fetches: Map.new()
         tickets: 0
         steps: std.VecDeque.new()
+        visit: 0
+        owed: 0
     }
 }
+
+pub fn Store.size(s: Store) -> u64 { s.size }
+
+/// Whether the client still has answers to come.
+pub fn Store.owes(s: Store) -> bool { s.owed > 0 }
 
 /// Whether so much waits to be written or read that the client should wait too. Ask before every request.
 pub fn Store.is_full(s: Store) -> bool { s.waiting >= WAITING_MAX }
 
 /// Takes a request that fits the disk. The answer comes as a step, now or later.
 pub fn Store.ask(mut s: Store, move request: ramgram.nbd.Request) {
+    s.owed += 1
     match move request {
         .Read { cookie, offset, length } => {
             s.waiting += length
             s.read(cookie, offset, length)
         }
+        .Write { cookie, data, .. } if data.is_empty() => s.steps.push_back(.Answer { cookie, data: [] })
         .Write { cookie, offset, data, .. } => {
             s.waiting += data.len()
             s.writings.push_back(Writing { cookie, offset, data, done: 0 })
@@ -129,6 +144,7 @@ pub fn Store.ask(mut s: Store, move request: ramgram.nbd.Request) {
 pub fn Store.next(mut s: Store) -> Option<Step> fails { std.crypto.AeadError } {
     if s.steps.pop_front() is .Some(step) {
         if step is .Answer { data, .. } { s.waiting -= data.len() }
+        if step is .Answer { .. } | .Refuse { .. } { s.owed -= 1 }
         return .Some(step)
     }
     if s.sending < SENDING_MAX && !s.full.is_empty() {
@@ -146,6 +162,23 @@ pub fn Store.next(mut s: Store) -> Option<Step> fails { std.crypto.AeadError } {
         return .Some(.Delete { messages })
     }
     s.repack()
+}
+
+/// Makes room for the next client, who must not get what this one asked for. Writes that were not
+/// answered are dropped, or they could undo what the next client does.
+pub fn Store.leave(mut s: Store) {
+    s.visit += 1
+    s.owed = 0
+    let others: std.VecDeque<Step> = std.VecDeque.new()
+    while s.steps.pop_front() is .Some(step) {
+        match step {
+            .Answer { data, .. } => s.waiting -= data.len()
+            .Refuse { .. } => {}
+            _ => others.push_back(step)
+        }
+    }
+    s.steps = others
+    while s.writings.pop_front() is .Some(writing) { s.waiting -= writing.data.len() }
 }
 
 pub fn Store.sent(mut s: Store, pack: u64, message: u64) {
@@ -202,7 +235,7 @@ priv fn Store.read(mut s: Store, cookie: u64, offset: u64, length: u64) {
         return
     }
     s.tickets += 1
-    s.readings.insert(reading, Reading { cookie, data, left: runs.len(), failed: false })
+    s.readings.insert(reading, Reading { visit: s.visit, cookie, data, left: runs.len(), failed: false })
     for run in runs { s.steps.push_back(s.fetch(run)) }
 }
 
@@ -233,6 +266,8 @@ priv fn Store.land(mut s: Store, fetch: Fetch, plain: Option<std.bytes.Bytes>) {
             r.left -= 1
             if r.left > 0 {
                 s.readings.insert(reading, r)
+            } else if r.visit != s.visit {
+                s.waiting -= r.data.len()
             } else if r.failed {
                 s.waiting -= r.data.len()
                 s.steps.push_back(.Refuse { cookie: r.cookie, why: .Io })
