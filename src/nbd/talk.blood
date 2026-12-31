@@ -1,0 +1,124 @@
+namespace ramgram.nbd
+
+const GREETING: u64 = 0x4e42_444d_4147_4943
+const OPTION: u64 = 0x4948_4156_454f_5054
+const OPTION_REPLY: u64 = 0x0003_e889_0455_65a9
+const REQUEST: u32 = 0x2560_9513
+const REPLY: u32 = 0x6744_6698
+
+/// The new handshake, and no padding after `ExportName`.
+const HANDSHAKE_FLAGS: u16 = 3
+/// Flush, writes that wait for the store, trim and write zeroes.
+const EXPORT_FLAGS: u16 = 0x6d
+const PREFERRED_BLOCK: u32 = 4096
+const OPTION_MAX: u64 = 1 << 16
+/// The most bytes in one read or write that the protocol lets a client expect.
+pub const PAYLOAD_MAX: u64 = 1 << 25
+
+const SYNC: u16 = 1
+const NO_HOLE: u16 = 2
+
+@derive(Show, Eq)
+pub enum TalkError {
+    /// The client does not speak NBD, or not the way this server does.
+    Garbled
+}
+
+/// Something the client wants, inside the device and no larger than `PAYLOAD_MAX` if it carries bytes.
+@derive(Show, Eq)
+pub enum Request {
+    Read { cookie: u64, offset: u64, length: u64 }
+    Write { cookie: u64, offset: u64, data: Vec<u8>, sync: bool }
+    Trim { cookie: u64, offset: u64, length: u64, sync: bool }
+    Zero { cookie: u64, offset: u64, length: u64, sync: bool }
+    Flush { cookie: u64 }
+}
+
+@derive(Show, Eq, Copy)
+pub enum Refusal {
+    Io
+    Invalid
+    NoSpace
+}
+
+@derive(Eq, Copy)
+priv enum Phase {
+    Flags
+    Options
+    Requests
+    Over
+}
+
+/// One conversation with an NBD client. It neither sends nor waits: it takes the bytes that
+/// arrived and gives back requests, and bytes to send.
+pub struct Talk {
+    priv size: u64
+    priv phase: Phase
+    priv padded: bool
+    priv heard: std.bytes.Bytes
+    priv said: std.bytes.Bytes
+}
+
+pub fn Talk.new(size: u64) -> Talk {
+    let said = std.bytes.Bytes.new()
+    said.push_u64_be(GREETING)
+    said.push_u64_be(OPTION)
+    said.push_u16_be(HANDSHAKE_FLAGS)
+    Talk { size, phase: .Flags, padded: true, heard: std.bytes.Bytes.new(), said: move said }
+}
+
+pub fn Talk.hear(mut t: Talk, bytes: [u8]) { t.heard.push_bytes(bytes) }
+
+/// What to send now. It is handed out once.
+pub fn Talk.take(mut t: Talk) -> std.bytes.Bytes { std.mem.replace(mut t.said, std.bytes.Bytes.new()) }
+
+/// Whether the client said goodbye. Send what is left and close.
+pub fn Talk.is_over(t: Talk) -> bool { t.phase == .Over }
+
+/// The next request, or nothing until more bytes arrive. Requests that make no sense are refused here.
+pub fn Talk.next(mut t: Talk) -> Option<Request> fails { TalkError } {
+    loop {
+        let more = match t.phase {
+            .Flags => t.flags()?
+            .Options => t.choose()?
+            .Requests => {
+                match t.request()? {
+                    .Wanted { request } => return .Some(request)
+                    .Refused => true
+                    .Unfinished => false
+                }
+            }
+            .Over => false
+        }
+        if !more { return .None }
+    }
+}
+
+pub fn Talk.answer(mut t: Talk, cookie: u64, data: [u8]) {
+    t.reply(0, cookie)
+    t.said.push_bytes(data)
+}
+
+pub fn Talk.refuse(mut t: Talk, cookie: u64, why: Refusal) {
+    t.reply(match why {
+        .Io => 5
+        .Invalid => 22
+        .NoSpace => 28
+    }, cookie)
+}
+
+priv fn Talk.reply(mut t: Talk, error: u32, cookie: u64) {
+    t.said.push_u32_be(REPLY)
+    t.said.push_u32_be(error)
+    t.said.push_u64_be(cookie)
+}
+
+priv fn Talk.flags(mut t: Talk) -> bool fails { TalkError } {
+    if t.heard.len() < 4 { return false }
+    let flags = std.bytes.load_u32_be(t.heard, 0)
+    if flags > HANDSHAKE_FLAGS.to_u32() || flags & 1 == 0 { fail .Garbled }
+    t.padded = flags & 2 == 0
+    t.heard.consume(4)
+    t.phase = .Options
+    true
+}

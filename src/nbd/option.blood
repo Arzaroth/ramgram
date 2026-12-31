@@ -1,0 +1,81 @@
+namespace ramgram.nbd
+
+const EXPORT_NAME: u32 = 1
+const ABORT: u32 = 2
+const LIST: u32 = 3
+const INFO: u32 = 6
+const GO: u32 = 7
+
+const ACK: u32 = 1
+const SERVER: u32 = 2
+const DETAIL: u32 = 3
+const UNSUPPORTED: u32 = 0x8000_0001
+const INVALID: u32 = 0x8000_0003
+
+const HEADER: u64 = 16
+
+fn Talk.choose(mut t: Talk) -> bool fails { TalkError } {
+    if t.heard.len() < HEADER { return false }
+    let length = std.bytes.load_u32_be(t.heard, 12).to_u64()
+    if std.bytes.load_u64_be(t.heard, 0) != OPTION || length > OPTION_MAX { fail .Garbled }
+    if t.heard.len() < HEADER + length { return false }
+    let option = std.bytes.load_u32_be(t.heard, 8)
+    let sound = asks_well(option, t.heard.view_of()[HEADER..HEADER + length])
+    t.heard.consume(HEADER + length)
+    if option == EXPORT_NAME {
+        t.said.push_u64_be(t.size)
+        t.said.push_u16_be(EXPORT_FLAGS)
+        if t.padded { t.said.resize(t.said.len() + 124, 0) }
+        t.phase = .Requests
+        return true
+    }
+    if !sound {
+        t.option_reply(option, INVALID, [])
+        return true
+    }
+    if option == ABORT {
+        t.phase = .Over
+    } else if option == LIST {
+        t.option_reply(option, SERVER, [0, 0, 0, 0])
+    } else if option == INFO || option == GO {
+        t.describe(option)
+        if option == GO { t.phase = .Requests }
+    } else {
+        t.option_reply(option, UNSUPPORTED, [])
+        return true
+    }
+    t.option_reply(option, ACK, [])
+    true
+}
+
+/// `Info` and `Go` carry a name and a list of 16-bit numbers. There is one device, so any name will do.
+priv fn asks_well(option: u32, body: [u8]) -> bool {
+    if option == LIST { return body.len() == 0 }
+    if option != INFO && option != GO { return true }
+    if body.len() < 6 { return false }
+    let name = std.bytes.load_u32_be(body, 0).to_u64()
+    if name > body.len() - 6 { return false }
+    body.len() == 6 + name + 2 * std.bytes.load_u16_be(body, 4 + name).to_u64()
+}
+
+priv fn Talk.describe(mut t: Talk, option: u32) {
+    let export = std.bytes.Bytes.new()
+    export.push_u16_be(0)
+    export.push_u64_be(t.size)
+    export.push_u16_be(EXPORT_FLAGS)
+    t.option_reply(option, DETAIL, export)
+    let blocks = std.bytes.Bytes.new()
+    blocks.push_u16_be(3)
+    blocks.push_u32_be(1)
+    blocks.push_u32_be(PREFERRED_BLOCK)
+    blocks.push_u32_be(PAYLOAD_MAX.to_u32())
+    t.option_reply(option, DETAIL, blocks)
+}
+
+priv fn Talk.option_reply(mut t: Talk, option: u32, kind: u32, body: [u8]) {
+    t.said.push_u64_be(OPTION_REPLY)
+    t.said.push_u32_be(option)
+    t.said.push_u32_be(kind)
+    t.said.push_u32_be(body.len().to_u32())
+    t.said.push_bytes(body)
+}

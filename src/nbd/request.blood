@@ -1,0 +1,53 @@
+namespace ramgram.nbd
+
+const READ: u16 = 0
+const WRITE: u16 = 1
+const DISCONNECT: u16 = 2
+const FLUSH: u16 = 3
+const TRIM: u16 = 4
+const ZERO: u16 = 6
+
+const REQUEST_SIZE: u64 = 28
+
+priv enum Step {
+    Wanted { request: Request }
+    Refused
+    Unfinished
+}
+
+fn Talk.request(mut t: Talk) -> Step fails { TalkError } {
+    if t.heard.len() < REQUEST_SIZE { return .Unfinished }
+    let flags = std.bytes.load_u16_be(t.heard, 4)
+    let command = std.bytes.load_u16_be(t.heard, 6)
+    let cookie = std.bytes.load_u64_be(t.heard, 8)
+    let offset = std.bytes.load_u64_be(t.heard, 16)
+    let length = std.bytes.load_u32_be(t.heard, 24).to_u64()
+    let carried = if command == WRITE { length } else { 0 }
+    if std.bytes.load_u32_be(t.heard, 0) != REQUEST || carried > PAYLOAD_MAX { fail .Garbled }
+    if t.heard.len() < REQUEST_SIZE + carried { return .Unfinished }
+    let data = t.heard.view_of()[REQUEST_SIZE..REQUEST_SIZE + carried].to_vec()
+    t.heard.consume(REQUEST_SIZE + carried)
+    if command == DISCONNECT {
+        t.phase = .Over
+        return .Unfinished
+    }
+    let allowed = if command == ZERO { SYNC | NO_HOLE } else { SYNC }
+    if flags & ~allowed != 0 || command == READ && length > PAYLOAD_MAX { return t.refused(cookie, .Invalid) }
+    if offset > t.size || length > t.size - offset {
+        return t.refused(cookie, if command == WRITE || command == ZERO { .NoSpace } else { .Invalid })
+    }
+    let sync = flags & SYNC != 0
+    match command {
+        READ => .Wanted { request: .Read { cookie, offset, length } }
+        WRITE => .Wanted { request: .Write { cookie, offset, data: move data, sync } }
+        TRIM => .Wanted { request: .Trim { cookie, offset, length, sync } }
+        ZERO => .Wanted { request: .Zero { cookie, offset, length, sync } }
+        FLUSH => .Wanted { request: .Flush { cookie } }
+        _ => t.refused(cookie, .Invalid)
+    }
+}
+
+priv fn Talk.refused(mut t: Talk, cookie: u64, why: Refusal) -> Step {
+    t.refuse(cookie, why)
+    .Refused
+}

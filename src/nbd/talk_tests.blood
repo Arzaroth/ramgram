@@ -1,0 +1,180 @@
+namespace ramgram.nbd
+
+const MIB: u64 = 1 << 20
+
+/// What nbdinfo 1.24 and qemu-io 11.1 sent to another server, without what they wrote.
+const NBDINFO: str = "0000000349484156454f50540000000b0000000049484156454f5054000000080000000049484156454f5054000000060000000c00000000000300030001000249484156454f5054000000060000000c00000000000300030001000249484156454f50540000000900000008000000000000000049484156454f5054000000070000000c0000000000030003000100022560951300000000000000000000000100000000000000000000200025609513000000020000000000000002000000000000000000000000"
+const QEMU_HELLO: str = "0000000349484156454f50540000000b0000000049484156454f5054000000080000000049484156454f50540000000700000008000000000001000325609513000100010000000000000001000000000000020000000010"
+const QEMU_REST: str = "25609513000000000000000000000001000000000000020000000200256095130000000300000000000000010000000000000000000000002560951300000004000000000000000100000000000010000000100025609513000300060000000000000001000000000000200000001000"
+
+const DETAILS: str = "0003e889045565a900000007000000030000000c00000000000000100000006d0003e889045565a900000007000000030000000e00030000000100001000020000000003e889045565a9000000070000000100000000"
+
+priv fn hex(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() / 2 { bytes.push((digit(text.byte(2 * i)) << 4) | digit(text.byte(2 * i + 1))) }
+    bytes
+}
+
+priv fn digit(c: u8) -> u8 { if c <= '9' { c - '0' } else { c - 'a' + 10 } }
+
+priv fn option(kind: u32, body: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_be(OPTION)
+    b.push_u32_be(kind)
+    b.push_u32_be(body.len().to_u32())
+    b.push_bytes(body)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn ask(command: u16, flags: u16, offset: u64, length: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(REQUEST)
+    b.push_u16_be(flags)
+    b.push_u16_be(command)
+    b.push_u64_be(77)
+    b.push_u64_be(offset)
+    b.push_u32_be(length)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// A client that has named its export and is about to send requests.
+priv fn ready(size: u64) -> Talk fails { TalkError } {
+    let t = Talk.new(size)
+    t.hear([0, 0, 0, 3])
+    t.hear(option(EXPORT_NAME, []))
+    assert t.next()?.is_none()
+    let _ = t.take()
+    move t
+}
+
+priv fn refusal(size: u64, asked: [u8]) -> u32 fails { TalkError } {
+    let t = ready(size)?
+    t.hear(asked)
+    assert t.next()?.is_none()
+    let said = t.take()
+    assert said.len() == 16 && std.bytes.load_u32_be(said, 0) == REPLY && std.bytes.load_u64_be(said, 8) == 77
+    std.bytes.load_u32_be(said, 4)
+}
+
+test "nbdinfo gets its answers, whatever pieces its bytes arrive in" {
+    for size in [1u64, 5, 200] {
+        let t = Talk.new(MIB)
+        assert t.take().view_of() == hex("4e42444d4147494349484156454f50540003")
+        let bytes = hex(NBDINFO)
+        let asked: Vec<Request> = []
+        let at: u64 = 0
+        while at < bytes.len() {
+            let end = std.num.min(at + size, bytes.len())
+            t.hear(bytes[at..end])
+            while t.next()? is .Some(request) { asked.push(move request) }
+            at = end
+        }
+        assert asked.len() == 1 && asked[0] == .Read { cookie: 1, offset: 0, length: 8192 }
+        assert t.is_over()
+        assert t.take().len() == 2 * 20 + 3 * (20 + 12 + 20 + 14 + 20) + 20
+    }
+}
+
+test "qemu-io reads, writes, flushes, trims and zeroes" {
+    let t = Talk.new(MIB)
+    t.hear(hex(QEMU_HELLO))
+    assert t.next()?.is_none()
+    let said = t.take()
+    assert said.view_of()[18 + 2 * 20..said.len()] == hex(DETAILS)
+    t.hear(Vec.filled<u8>(16, 7))
+    t.hear(hex(QEMU_REST))
+    assert t.next()? == .Some(.Write { cookie: 1, offset: 512, data: Vec.filled<u8>(16, 7), sync: true })
+    assert t.next()? == .Some(.Read { cookie: 1, offset: 512, length: 512 })
+    assert t.next()? == .Some(.Flush { cookie: 1 })
+    assert t.next()? == .Some(.Trim { cookie: 1, offset: 4096, length: 4096, sync: false })
+    assert t.next()? == .Some(.Zero { cookie: 1, offset: 8192, length: 4096, sync: true })
+    assert t.next()?.is_none() && !t.is_over() && t.take().is_empty()
+}
+
+test "answers carry the cookie and the data" {
+    let t = ready(MIB)?
+    t.answer(0x0102, [9, 8])
+    t.refuse(3, .Io)
+    assert t.take().view_of() == hex("67446698000000000000000000000102090867446698000000050000000000000003")
+    assert t.take().is_empty()
+}
+
+test "what does not fit the device is refused" {
+    assert refusal(MIB, ask(READ, 0, MIB - 1, 2))? == 22
+    assert refusal(MIB, ask(TRIM, 0, MIB + 1, 0))? == 22
+    assert refusal(MIB, ask(ZERO, 0, std.u64.MAX, 2))? == 28
+    let write = ask(WRITE, 0, MIB, 1)
+    write.push(5)
+    assert refusal(MIB, write)? == 28
+}
+
+test "what the server does not know is refused" {
+    assert refusal(MIB, ask(5, 0, 0, 0))? == 22
+    assert refusal(MIB, ask(READ, 4, 0, 1))? == 22
+    assert refusal(MIB, ask(WRITE, NO_HOLE, 0, 0))? == 22
+    assert refusal(1 << 40, ask(READ, 0, 0, PAYLOAD_MAX.to_u32() + 1))? == 22
+}
+
+test "the ends of the device are part of it" {
+    let t = ready(MIB)?
+    t.hear(ask(READ, 0, MIB - 1, 1))
+    t.hear(ask(TRIM, 0, 0, MIB.to_u32()))
+    assert t.next()? == .Some(.Read { cookie: 77, offset: MIB - 1, length: 1 })
+    assert t.next()? == .Some(.Trim { cookie: 77, offset: 0, length: MIB, sync: false })
+}
+
+test "an old client names its export and gets padding" {
+    for (flags, length) in [(1u8, 134u64), (3u8, 10u64)] {
+        let t = Talk.new(MIB)
+        let _ = t.take()
+        t.hear([0, 0, 0, flags])
+        t.hear(option(EXPORT_NAME, [120]))
+        assert t.next()?.is_none()
+        let said = t.take()
+        assert said.len() == length && std.bytes.load_u64_be(said, 0) == MIB && std.bytes.load_u16_be(said, 8) == EXPORT_FLAGS
+    }
+}
+
+test "options are answered until the client leaves" {
+    let t = Talk.new(MIB)
+    t.hear([0, 0, 0, 3])
+    let _ = t.take()
+    t.hear(option(LIST, []))
+    assert t.next()?.is_none()
+    assert t.take().view_of() == hex("0003e889045565a9000000030000000200000004000000000003e889045565a9000000030000000100000000")
+    let bad = [option(LIST, [1]), option(INFO, [0, 0]), option(GO, [255, 255, 255, 255, 0, 0]), option(GO, [0, 0, 0, 0, 0, 1])]
+    for asked in bad {
+        t.hear(asked)
+        assert t.next()?.is_none()
+        assert std.bytes.load_u32_be(t.take(), 12) == INVALID
+    }
+    t.hear(option(ABORT, []))
+    assert t.next()?.is_none() && t.is_over()
+    assert std.bytes.load_u32_be(t.take(), 12) == ACK
+    t.hear(option(LIST, []))
+    assert t.next()?.is_none() && t.take().is_empty()
+}
+
+priv fn garbled(move talk: Talk, bytes: [u8]) -> bool {
+    let t = move talk
+    t.hear(bytes)
+    match try t.next() {
+        .Ok(_) => false
+        .Err(e) => e == .Garbled
+    }
+}
+
+test "a client that speaks something else is dropped before it takes memory" {
+    assert garbled(Talk.new(MIB), [0, 0, 0, 2])
+    assert garbled(Talk.new(MIB), [0, 0, 0, 7])
+    let t = Talk.new(MIB)
+    t.hear([0, 0, 0, 3])
+    assert garbled(move t, hex("485454502f312e310000000100000000"))
+    let large = Talk.new(MIB)
+    large.hear([0, 0, 0, 3])
+    assert garbled(move large, hex("49484156454f50540000000700010001"))
+    let unknown = ask(READ, 0, 0, 1)
+    unknown[0] = 0
+    assert garbled(ready(MIB)?, unknown)
+    assert garbled(ready(1 << 40)?, ask(WRITE, 0, 0, PAYLOAD_MAX.to_u32() + 1))
+}
