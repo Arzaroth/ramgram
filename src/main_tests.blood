@@ -18,7 +18,7 @@ test "the command line asks for a socket and a size" {
 }
 
 test "a socket that cannot be made ends the program" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs, std.sys.Stdio.Null } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         assert run(.Serve { socket: "/dev/null/disk", size: Size { bytes: PAGE } }) == 1
     }
 }

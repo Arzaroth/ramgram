@@ -4,18 +4,27 @@ const FILE_TYPE: u16 = 0xf000
 const SOCKET: u16 = 0xc000
 const SEND_AT: u64 = 1 << 20
 
-/// Offers a disk of `size` bytes at `path`, to one client after the other, until something fails.
-pub fn serve(path: str, size: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError } {
+bundle Outside = { ramgram.chat.Chat, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks }
+
+/// Offers the disk in `store` at `path`, to one client after the other, until something fails.
+pub fn serve(path: str, move store: ramgram.store.Store) needs { Outside } fails { std.crypto.AeadError, std.sys.IoError, std.tasks.Cancelled } {
+    let disk = move store
     let listener = open(path)?
     defer std.sys.Net.close_quiet(move listener)
-    let disk = Memory.new(size)
+    let crew = Crew.new()
+    defer Crew.release(move crew)
     std.sys.Stdio.eprintln("ramgram: listening on $path")
-    loop {
-        let client = std.sys.Unix.accept(listener)?
-        try { visit(move client, mut disk)? } catch {
-            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("ramgram: a client left early: ${kind.message()}")
-            ramgram.nbd.TalkError.Garbled => std.sys.Stdio.eprintln("ramgram: dropped a client that does not speak NBD")
+    open_doors(listener, mut disk, crew, crew.posts, crew.gets, crew.done)?
+}
+
+/// A task can borrow a channel but not a whole crew, so the channels come one by one as well.
+priv fn open_doors(listener: std.os.Fd, mut disk: ramgram.store.Store, crew: Crew, posts: std.sync.Channel<ramgram.store.Step>, gets: std.sync.Channel<ramgram.store.Step>, done: std.sync.Channel<Outcome>) needs { Outside } fails { std.crypto.AeadError, std.sys.IoError, std.tasks.Cancelled } {
+    scope {
+        let crew_at_work = fork {
+            std.tasks.for_n_unordered(POSTERS + FETCHERS, POSTERS + FETCHERS) { i => if i < POSTERS { work(posts, done) } else { work(gets, done) } }
         }
+        defer std.tasks.Task.cancel(move crew_at_work)
+        welcome(listener, mut disk, crew)?
     }
 }
 
@@ -38,21 +47,78 @@ priv fn is_abandoned(path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys
     false
 }
 
+
+priv fn welcome(listener: std.os.Fd, mut store: ramgram.store.Store, crew: Crew) needs { Outside } fails { std.crypto.AeadError, std.sys.IoError, std.tasks.Cancelled } {
+    loop {
+        let client = std.sys.Unix.accept(listener)?
+        try { visit(move client, mut store, crew)? } catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("ramgram: a client left early: ${kind.message()}")
+            ramgram.nbd.TalkError.Garbled => std.sys.Stdio.eprintln("ramgram: dropped a client that does not speak NBD")
+            _ => ?
+        }
+        store.leave()
+    }
+}
+
 /// Serves one client until it leaves.
-pub fn visit(move client: std.os.Fd, mut disk: Memory) needs { std.sys.Net } fails { std.sys.IoError, ramgram.nbd.TalkError } {
+pub fn visit(move client: std.os.Fd, mut store: ramgram.store.Store, crew: Crew) needs { std.sys.Net, std.sys.Poll } fails { std.crypto.AeadError, std.sys.IoError, std.tasks.Cancelled, ramgram.nbd.TalkError } {
     let mine = move client
     defer std.sys.Net.close_quiet(move mine)
-    let talk = ramgram.nbd.Talk.new(disk.size())
+    let slot = std.sync.IoSlot.new()
+    defer std.sync.IoSlot.close(move slot)?
+    let news = slot.chan(crew.news)
+    defer hand_back(mut slot, move news, crew)
+    converse(mine, mut store, crew, mut slot, news)?
+}
+
+/// A wait can end with news that nobody has read. The next client needs it.
+priv fn hand_back(mut slot: std.sync.IoSlot, move news: std.sync.ChanSource<Outcome>, crew: Crew) {
+    if slot.remove_chan(move news) is .Some(last) { let _ = crew.done.send(last) }
+}
+
+priv fn converse(client: std.os.Fd, mut store: ramgram.store.Store, crew: Crew, mut slot: std.sync.IoSlot, news: std.sync.ChanSource<Outcome>) needs { std.sys.Net, std.sys.Poll } fails { std.crypto.AeadError, std.sys.IoError, std.tasks.Cancelled, ramgram.nbd.TalkError } {
+    let line = slot.io(client.borrow(), std.sys.Interest.of(.Readable))?
+    let talk = ramgram.nbd.Talk.new(store.size())
     let got = std.bytes.Bytes.new()
     loop {
-        std.sys.Net.send(mine, talk.take())?
-        if talk.is_over() { return }
-        got.clear()
-        if std.sys.Net.recv(mine, mut got)? == 0 { return }
-        talk.hear(got)
-        while talk.next()? is .Some(request) {
-            disk.serve(mut talk, request)
-            if talk.waiting() >= SEND_AT { std.sys.Net.send(mine, talk.take())? }
+        advance(client, mut talk, mut store, crew)?
+        while !store.is_full() && talk.next()? is .Some(request) {
+            store.ask(request)
+            advance(client, mut talk, mut store, crew)?
         }
+        std.sys.Net.send(client, talk.take())?
+        if talk.is_over() && !store.owes() { return }
+        let is_deaf = store.is_full() || talk.is_over()
+        let sources = [news.source(), line]
+        let ready = std.sync.wait_any(mut slot, sources[0..if is_deaf { 1 } else { 2 }], .None)?
+        while slot.chan_recv(news) is .Ok(outcome) { learn(mut store, outcome) }
+        if ready == .Some(1) {
+            got.clear()
+            if std.sys.Net.recv(client, mut got)? == 0 { return }
+            talk.hear(got)
+        }
+    }
+}
+
+/// Does what the store wants done, up to where it has to wait.
+priv fn advance(client: std.os.Fd, mut talk: ramgram.nbd.Talk, mut store: ramgram.store.Store, crew: Crew) needs { std.sys.Net } fails { std.crypto.AeadError, std.sys.IoError } {
+    while store.next()? is .Some(step) {
+        match step {
+            .Answer { cookie, data } => talk.answer(cookie, data)
+            .Refuse { cookie, why } => talk.refuse(cookie, why)
+            .Send { .. } => { let _ = crew.posts.send(step) }
+            _ => { let _ = crew.gets.send(step) }
+        }
+        if talk.waiting() >= SEND_AT { std.sys.Net.send(client, talk.take())? }
+    }
+}
+
+priv fn learn(mut store: ramgram.store.Store, outcome: Outcome) {
+    match outcome {
+        .Sent { pack, message } => store.sent(pack, message)
+        .Unsent { pack } => store.unsent(pack)
+        .Fetched { ticket, bytes } => store.fetched(ticket, bytes)
+        .Unfetched { ticket } => store.unfetched(ticket)
+        .Deleted => store.deleted()
     }
 }

@@ -12,7 +12,7 @@
 
 **Why** Whoever reaches the socket reads the memory of the guest. QEMU opens one connection. A killed server cannot clean up, and connecting to a plain file is refused just like a dead socket, so the kind of the file is checked first. Without the lock, two servers that start together can both see the dead socket, and the slower one deletes the new socket of the other. A client can ask for far more than it sends, so replies kept until the end of its requests could fill the memory of the host.
 
-**Where** `src/serve/serve.blood#open`, `src/nbd/talk.blood#Talk.waiting`, `src/serve/memory.blood`, `src/main.blood#Command`, `src/size.blood#Size.parse`, `package.blood`, `bench/package.blood`
+**Where** `src/serve/serve.blood#open`, `src/nbd/talk.blood#Talk.waiting`, `src/main.blood#Command`, `src/size.blood#Size.parse`, `package.blood`, `bench/package.blood`, `.repo/coverage`
 
 **Tests** `src/serve/serve_tests.blood` checks the mode of the socket, bad clients, what is replaced, two servers at the start and a client that asks for a lot. `src/main_tests.blood` checks sizes and the command line.
 

@@ -15,18 +15,25 @@ pub enum Command {
     }
 }
 
-bundle Machine = { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix }
+bundle Machine = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Unix }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, Machine } { cli.run<Command>() { command => run(command) } }
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, Machine } {
+    provide { std.tasks.PoolTasks } { cli.run<Command>() { command => run(command) } }
+}
 
 /// Carries out a command and gives the exit status.
-fn run(command: Command) -> u8 needs { Machine } {
+fn run(command: Command) -> u8 needs { Machine, std.tasks.Tasks } {
     let .Serve { socket, size } = command
-    try { ramgram.serve.serve(socket, size.bytes)? } catch {
-        e => {
-            std.sys.Stdio.eprintln("ramgram: ${e.path}: ${e.kind.message()}")
-            return 1
+    provide { ramgram.chat.Chat.Pretend(ramgram.chat.USUAL) } {
+        try {
+            let store = ramgram.store.Store.new(size.bytes, std.sys.Random.bytes(32)?)?
+            std.sys.Stdio.eprintln("ramgram: only pretending to use Telegram, messages stay in memory")
+            ramgram.serve.serve(socket, move store)?
+        } catch {
+            std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("ramgram: $path: ${kind.message()}")
+            std.tasks.Cancelled => std.sys.Stdio.eprintln("ramgram: stopped")
+            _ => std.sys.Stdio.eprintln("ramgram: there is no key to encrypt with")
         }
     }
-    0
+    1
 }

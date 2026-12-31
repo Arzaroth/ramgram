@@ -24,7 +24,8 @@ end the conversation with `TalkError.Garbled`.
 
 `ramgram serve <socket> --size <size>` offers one disk to
 [one client at a time](../decisions/DEC-20261231-c92da2-one-private-socket.md). Only the user who started it can connect. A
-client that misbehaves is dropped and the next one is served.
+client that misbehaves is dropped and the next one is served. What happens to its requests is
+[decided here](../decisions/DEC-20261231-1fa32d-posts-never-block-fetches.md).
 
 ## Sources
 

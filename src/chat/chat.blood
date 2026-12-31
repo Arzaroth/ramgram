@@ -1,0 +1,17 @@
+namespace ramgram.chat
+
+@derive(Show, Eq, Copy)
+pub enum ChatError {
+    /// Too many messages in a short time. Try again after `wait`.
+    TooSoon { wait: std.time.Duration }
+    Failed
+}
+
+/// A place that keeps messages.
+pub shareable service Chat {
+    /// Keeps `bytes` and gives the number of the message.
+    fn post(bytes: [u8]) -> u64 fails { ChatError }
+    /// Part of a message.
+    fn fetch(message: u64, offset: u64, length: u64) -> Vec<u8> fails { ChatError }
+    fn delete(messages: [u64]) fails { ChatError }
+}

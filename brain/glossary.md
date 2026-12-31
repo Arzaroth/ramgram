@@ -1,7 +1,8 @@
 # Glossary
 
-- **Backend**: where messages are kept, Telegram or a pretend one.
+- **Chat**: where messages are kept, Telegram or a pretend one.
 - **Cookie**: the number a client gives a request, and expects in the reply.
+- **Crew**: the tasks that carry out steps.
 - **Export**: a disk that an NBD server offers. ramgram has one.
 - **Guest**: the virtual machine that swaps.
 - **Host**: the machine that runs QEMU and ramgram.

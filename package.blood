@@ -2,6 +2,5 @@ Package {
     name: "ramgram"
     version: "0.1.0"
     entry: "ramgram.main"
-    caps: [.Env, .Fs, .Net, .Process, .Stdio]
-    test_caps: [.Scheduler]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
 }

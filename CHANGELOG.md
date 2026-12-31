@@ -3,8 +3,8 @@
 ## Unreleased
 
 - Hold the server's side of an NBD conversation, as `nbdinfo` and QEMU speak it.
-- `ramgram serve` offers a disk on a Unix socket. It keeps the disk in its own memory for
-  now, so nothing is gained yet.
-- A store packs pages into encrypted messages of 2 MiB, finds them again and cleans up what is
-  old. `serve` does not use it yet.
+- `ramgram serve` offers a disk on a Unix socket. Its pages are packed into encrypted messages
+  of 2 MiB, and messages that hold mostly old pages are cleaned up.
+- The messages go to a pretend Telegram with the delays and the sending limits of the real one.
+  It keeps them in the memory of ramgram, so nothing is gained yet.
 - Requests have to be whole pages. QEMU takes care of smaller ones by itself.
