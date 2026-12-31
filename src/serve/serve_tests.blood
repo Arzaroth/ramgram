@@ -31,21 +31,27 @@ priv fn rest(client: std.os.Fd) -> std.bytes.Bytes needs { Sockets } fails { std
 }
 
 /// What a client that sends `asked` and waits gets back, without the greeting.
-priv fn answers_to(mut disk: Memory, asked: std.bytes.Bytes) -> Vec<u8> needs { Sockets } fails { std.sys.IoError, ramgram.nbd.TalkError } {
+priv fn answers_to(mut disk: Memory, asked: std.bytes.Bytes) -> Vec<u8> needs { Sockets, std.tasks.Tasks } fails { std.sys.IoError, ramgram.nbd.TalkError } {
     let (client, server) = std.sys.Unix.pair()?
     defer std.sys.Net.close_quiet(move client)
-    {
-        errdefer std.sys.Net.close_quiet(move server)
-        std.sys.Net.send(client, asked)?
-        std.sys.Net.shutdown_write(client)?
+    let said = scope {
+        let asking = fork { try say(client, asked) }
+        let outcome: Option<()> = try visit(move server, mut disk)
+        assert outcome.is_some()
+        std.tasks.Task.join_ok(move asking)?
     }
-    visit(move server, mut disk)?
-    let said = rest(client)?
     said.view_of()[GREETING_SIZE..said.len()].to_vec()
 }
 
+/// Goes on while someone else answers, since a socket holds as little as 8 KiB on macOS.
+priv fn say(client: std.os.Fd, asked: std.bytes.Bytes) -> std.bytes.Bytes needs { Sockets } fails { std.sys.IoError } {
+    std.sys.Net.send(client, asked)?
+    std.sys.Net.shutdown_write(client)?
+    rest(client)?
+}
+
 test "what is written can be read, by the next client too" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
         let disk = Memory.new(MIB)
         let writes = hello()
         ask(mut writes, 1, 4096, 4096)
@@ -60,7 +66,7 @@ test "what is written can be read, by the next client too" {
 }
 
 test "trimmed and zeroed pages are gone" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
         let disk = Memory.new(MIB)
         let asked = hello()
         ask(mut asked, 1, 0, 4 * 4096)
