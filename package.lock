@@ -4,8 +4,9 @@ Lock {
       name: "telegore"
       url: "https://github.com/Arzaroth/telegore.git"
       version: "0.1.0"
-      commit: "ecdebf1cf23bdf5e7b9c9620906c29497af221b8"
-      hash: "blake3:b5e4484a8818ccc576f579e6734ed8263958bf71bf552a2c0e3f954744be21f3"
+      ref: "refs/tags/v0.1.0"
+      commit: "c60db4e8ed77c677cff7298c588660611cffc42d"
+      hash: "blake3:484a1a318688aa9b5a6b92ef8a86f661587c4cb3f7f9b71576e149e4d25ec655"
       caps: [.Clock, .Net, .Random]
     }
   ]
