@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "telegore"
       url: "https://github.com/Arzaroth/telegore.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.0"
-      commit: "c60db4e8ed77c677cff7298c588660611cffc42d"
-      hash: "blake3:484a1a318688aa9b5a6b92ef8a86f661587c4cb3f7f9b71576e149e4d25ec655"
+      version: "0.2.0"
+      ref: "refs/tags/v0.2.0"
+      commit: "34a8dc32ddd8c187ccb502ea4bf916122917d222"
+      hash: "blake3:bc533354a39cacc17499fa7a2fd68420955a4ba546e6fb3f3908924094f8ff27"
       caps: [.Clock, .Net, .Random]
     }
   ]

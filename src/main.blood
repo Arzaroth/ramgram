@@ -31,7 +31,7 @@ priv enum Trouble {
     Exposed
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty, std.sys.Unix } {
+pub fn main() -> u8 needs { telegore.Network, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Unix } {
     provide { std.tasks.PoolTasks, ramgram.account.Asker.Terminal } { obey() }
 }
 

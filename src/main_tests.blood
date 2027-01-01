@@ -1,6 +1,6 @@
 namespace ramgram
 
-pub layer Loopback = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live }
+pub layer Loopback = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, telegore.net.NoTls, telegore.net.NoLookup }
 
 priv fn bytes(text: str) -> u64 { if Size.parse(text) is .Some(size) { size.bytes } else { 0 } }
 
