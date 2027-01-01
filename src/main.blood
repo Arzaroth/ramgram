@@ -2,7 +2,7 @@ namespace ramgram
 
 /// Swap space for a virtual machine, kept somewhere else.
 @derive(cli.Command)
-@cli.Command(name: "ramgram", version: "0.1.0")
+@cli.Command(name: "ramgram", version: "0.1.0", after_help: "Telegram settings (environment)\n  RAMGRAM_TRANSPORT=tcp|obfuscated|ws|wss|mtproxy (default tcp)\n  RAMGRAM_TEMPORARY_KEYS=0|1 (default 0)\n  MTProxy requires RAMGRAM_MTPROXY_ADDRESS and RAMGRAM_MTPROXY_SECRET_FILE.")
 pub enum Command {
     /// Offer a disk over NBD on a Unix socket.
     Serve {
@@ -31,13 +31,28 @@ priv enum Trouble {
     Exposed
 }
 
-pub fn main() -> u8 needs { telegore.Network, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Unix } {
-    provide { std.tasks.PoolTasks, ramgram.account.Asker.Terminal } { obey() }
+pub fn main() -> u8 needs { telegore.Network, std.sys.Dns, std.sys.Threads, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Unix } {
+    provide { tls.Unaudited, std.tasks.PoolTasks, ramgram.account.Asker.Terminal } { obey() }
 }
 
-fn obey() -> u8 needs { std.sys.Env, std.sys.Process, std.tasks.Tasks, Machine } {
+bundle Settings = { std.sys.Env, std.sys.Dns, std.sys.Threads, std.sys.TlsRoots, tls.Tls }
+
+fn obey() -> u8 needs { Settings, std.sys.Process, std.tasks.Tasks, Machine } {
     let path = ramgram.account.usual_path()
-    cli.run<Command>() { command => run(command, path, ramgram.chat.options(0), .None) }
+    cli.run<Command>() { command => dispatch(command, path) }
+}
+
+fn dispatch(command: Command, path: str) -> u8 needs { Settings, std.tasks.Tasks, Machine } {
+    if command is .Serve { telegram: false, .. } { return run(command, path, ramgram.chat.options(0), .None) }
+    let connection = ramgram.chat.configured(0) catch {
+        e => {
+            say(e.message)
+            return 2
+        }
+    }
+    provide { ramgram.wss.Lookup, ramgram.wss.Provider(connection.roots) } {
+        run(command, path, connection.options, .None)
+    }
 }
 
 /// Carries out a command and gives the exit status. The account is kept at `path`. `identity` is one
@@ -71,6 +86,8 @@ fn run(command: Command, path: str, usual: telegore.Options, identity: Option<te
         ramgram.account.LoginError.NoAccount => say("nobody has a Telegram account with this number")
         ramgram.account.LoginError.BadId => say("that is no api_id")
         telegore.Error.Refused { code, reason } => say(ramgram.chat.said(.Refused { code, reason }))
+        telegore.Error.KeyExpired => say(ramgram.chat.said(.KeyExpired))
+        telegore.Error.BindingFailed => say(ramgram.chat.said(.BindingFailed))
         telegore.Error.TimedOut | telegore.Error.Link { .. } => say("Telegram cannot be reached")
         _ => say("Telegram said something that ramgram does not understand")
     }

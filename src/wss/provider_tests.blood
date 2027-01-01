@@ -84,3 +84,24 @@ test "secure WebSocket adapter rejects a trusted certificate for another name" {
         assert (try telegore.net.Tls.seal(id, b"GET")).is_err()
     }
 }
+
+priv layer LocalRoots(ca: Vec<u8>): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource { .Der { certs: [ca.clone()] } }
+}
+
+priv layer MissingRoots: std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        fail std.sys.IoError { path: "roots", kind: .NotFound }
+    }
+}
+
+test "WSS loads roots only from the selected store and never falls back" {
+    let env = std.sys.EnvMap.from_in(.Exact, [("RAMGRAM_TRANSPORT", "wss"), ("RAMGRAM_TEMPORARY_KEYS", "1")])?
+    let ca = authority()?
+    provide { std.sys.Env.Fixed(move env), std.sys.SystemFs, LocalRoots(ca) } {
+        let c = ramgram.chat.configured(42)?
+        assert c.options.transport is .SecureWebSocket && c.options.temporary_keys && c.roots.len() == 1
+        provide { std.sys.TlsRoots.Empty } { assert (try ramgram.chat.configured(42)).is_err() }
+        provide { MissingRoots } { assert (try ramgram.chat.configured(42)).is_err() }
+    }
+}

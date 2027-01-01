@@ -9,14 +9,19 @@ const POSTERS: u64 = 4
 const FETCHERS: u64 = 8
 const FETCHES: u64 = 48
 
-pub fn main() -> u8 needs { telegore.Network, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Dns, std.sys.Threads, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let path = ramgram.account.usual_path()
     let account = (ramgram.account.Account.load(path) catch { _ => .None }) ?? {
         std.sys.Stdio.eprintln("run `ramgram login` first")
         return 1
     }
-    let options = ramgram.chat.options(account.api_id)
-    provide { std.tasks.PoolTasks, ramgram.chat.Chat.Telegram(options, account.identity, account.channel()) } { measure() }
+    let connection = ramgram.chat.configured(account.api_id) catch {
+        e => {
+            std.sys.Stdio.eprintln(e.message)
+            return 2
+        }
+    }
+    provide { tls.Unaudited, ramgram.wss.Lookup, ramgram.wss.Provider(connection.roots), std.tasks.PoolTasks, ramgram.chat.Chat.Telegram(connection.options, account.identity, account.channel()) } { measure() }
     0
 }
 

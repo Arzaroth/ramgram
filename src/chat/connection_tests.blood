@@ -1,0 +1,72 @@
+namespace ramgram.chat
+
+test "direct TCP and permanent keys remain the defaults" {
+    provide { std.sys.Env.Empty, std.sys.SystemFs, std.sys.TlsRoots.Empty } {
+        let c = configured(42)?
+        assert c.options.api_id == 42 && c.options.transport is .Tcp && !c.options.temporary_keys
+        assert c.roots.len() == 0 && c.options.patience_seconds == 20
+    }
+}
+
+test "transport selection and key lifetime are independent" {
+    for name in ["tcp", "obfuscated", "ws"] {
+        let env = std.sys.EnvMap.from_in(.Exact, [("RAMGRAM_TRANSPORT", name.clone()), ("RAMGRAM_TEMPORARY_KEYS", "1")])?
+        provide { std.sys.Env.Fixed(move env), std.sys.SystemFs, std.sys.TlsRoots.Empty } {
+            let c = configured(1)?
+            assert c.options.temporary_keys
+            match c.options.transport {
+                .Tcp => assert name == "tcp"
+                .Obfuscated => assert name == "obfuscated"
+                .WebSocket => assert name == "ws"
+                _ => assert false
+            }
+        }
+    }
+}
+
+test "invalid settings cannot silently select a direct connection" {
+    for (key, value) in [("RAMGRAM_TRANSPORT", ""), ("RAMGRAM_TRANSPORT", "https"), ("RAMGRAM_TEMPORARY_KEYS", "maybe"), ("RAMGRAM_MTPROXY_ADDRESS", "127.0.0.1:443"), ("RAMGRAM_MTPROXY_SECRET_FILE", "unused")] {
+        let env = std.sys.EnvMap.from_in(.Exact, [(key.clone(), value.clone())])?
+        provide { std.sys.Env.Fixed(move env), std.sys.SystemFs, std.sys.TlsRoots.Empty } {
+            assert (try configured(1)).is_err()
+        }
+    }
+    let raw = std.sys.EnvMap.from_in(.Exact, [])?.set_bytes(b"RAMGRAM_TRANSPORT", [255u8])?
+    provide { std.sys.Env.Fixed(move raw), std.sys.SystemFs, std.sys.TlsRoots.Empty } {
+        assert (try configured(1)).is_err()
+    }
+}
+
+test "MTProxy requires a numeric endpoint and a nonzero port" {
+    for address in ["", "invalid:443", "127.0.0.1:0", "[::1]:65536"] {
+        let env = std.sys.EnvMap.from_in(.Exact, [("RAMGRAM_TRANSPORT", "mtproxy"), ("RAMGRAM_MTPROXY_ADDRESS", address.clone())])?
+        provide { std.sys.Env.Fixed(move env), std.sys.SystemFs, std.sys.TlsRoots.Empty } {
+            assert (try configured(1)) is .Err(e) && e.message.contains("ADDRESS")
+        }
+    }
+}
+
+test "MTProxy reads a bounded hex file and accepts only supported formats" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.TlsRoots.Empty } {
+        let folder = std.r#test.TempDir.with_prefix("proxy")?
+        defer std.r#test.TempDir.close(move folder)?
+        let path = std.path.join(folder.path(), "secret")
+        let env = std.sys.EnvMap.from_in(.Exact, [("RAMGRAM_TRANSPORT", "mtproxy"), ("RAMGRAM_MTPROXY_ADDRESS", "[::1]:443"), ("RAMGRAM_MTPROXY_SECRET_FILE", path.clone()), ("RAMGRAM_TEMPORARY_KEYS", "1")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            assert (try configured(0)).is_err()
+            let digits = "00112233445566778899aabbccddeeff"
+            for bad in ["", "zz", "1234", "ee$digits", "$digits$digits$digits"] {
+                std.sys.Fs.write(path, std.bytes.of_str(bad))?
+                assert (try configured(0)) is .Err(e) && e.message.contains("SECRET_FILE") && !e.message.contains(digits)
+            }
+            std.sys.Fs.write(path, [255u8])?
+            assert (try configured(0)).is_err()
+            for good in [digits, "dd$digits"] {
+                std.sys.Fs.write(path, std.bytes.of_str("$good\n"))?
+                let c = configured(0)?
+                assert c.options.temporary_keys
+                assert c.options.transport is .MtProxy { address, secret } && address == std.sys.SocketAddr.localhost_v6(443) && secret == std.enc.hex_decode_vec(good)?
+            }
+        }
+    }
+}

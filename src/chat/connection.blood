@@ -1,0 +1,54 @@
+namespace ramgram.chat
+
+pub struct SettingError { pub message: str }
+
+priv fn setting(name: str, fallback: str) -> str needs { std.sys.Env } fails { SettingError } {
+    let .Some(bytes) = std.sys.Env.var_bytes(name) else { return fallback.clone() }
+    std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail SettingError { message: "$name must be UTF-8" } }
+}
+
+priv fn proxy() -> telegore.Transport needs { std.sys.Env, std.sys.Fs } fails { SettingError } {
+    let endpoint = setting("RAMGRAM_MTPROXY_ADDRESS", "")?
+    let bad_address = SettingError { message: "set RAMGRAM_MTPROXY_ADDRESS to an IP address and port" }
+    let address = std.sys.SocketAddr.parse(endpoint) catch { _ => fail bad_address }
+    if address.port() == 0 { fail bad_address }
+    let path = setting("RAMGRAM_MTPROXY_SECRET_FILE", "")?
+    let bad_secret = SettingError { message: "RAMGRAM_MTPROXY_SECRET_FILE must name a file with 32 hex digits, optionally prefixed by dd" }
+    let bytes = std.sys.Fs.read_regular_bounded(path, 64) catch { _ => fail bad_secret }
+    let text = std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail bad_secret }
+    let secret = std.enc.hex_decode_vec(text.trim()) catch { _ => fail bad_secret }
+    if secret.len() != 16 && !(secret.len() == 17 && secret[0] == 0xdd) { fail bad_secret }
+    .MtProxy { address, secret }
+}
+
+pub struct Connection {
+    pub options: telegore.Options
+    pub roots: tls.TrustStore
+}
+
+pub fn configured(api_id: i32) -> Connection needs { std.sys.Env, std.sys.Fs, std.sys.TlsRoots } fails { SettingError } {
+    let route = setting("RAMGRAM_TRANSPORT", "tcp")?
+    if route != "mtproxy" && (std.sys.Env.var_bytes("RAMGRAM_MTPROXY_ADDRESS").is_some() || std.sys.Env.var_bytes("RAMGRAM_MTPROXY_SECRET_FILE").is_some()) {
+        fail SettingError { message: "proxy settings require RAMGRAM_TRANSPORT=mtproxy" }
+    }
+    let result = options(api_id)
+    result.temporary_keys = match setting("RAMGRAM_TEMPORARY_KEYS", "0")? {
+        "0" => false
+        "1" => true
+        _ => fail SettingError { message: "RAMGRAM_TEMPORARY_KEYS must be 0 or 1" }
+    }
+    result.transport = match route {
+        "tcp" => .Tcp
+        "obfuscated" => .Obfuscated
+        "ws" => .WebSocket
+        "wss" => .SecureWebSocket
+        "mtproxy" => proxy()?
+        _ => fail SettingError { message: "RAMGRAM_TRANSPORT must be tcp, obfuscated, ws, wss or mtproxy" }
+    }
+    let roots = if result.transport is .SecureWebSocket {
+        let store = tls.TrustStore.system() catch { _ => fail SettingError { message: "cannot load the system trust store for wss" } }
+        if store.len() == 0 { fail SettingError { message: "no trusted certificates for wss" } }
+        store
+    } else { tls.TrustStore.new() }
+    Connection { options: result, roots }
+}

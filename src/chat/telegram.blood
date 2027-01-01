@@ -98,6 +98,8 @@ priv fn verdict(e: telegore.Error) -> ChatError needs { std.sys.Stdio } {
 pub fn said(e: telegore.Error) -> str {
     match e {
         .Refused { code, reason } => "Telegram refused: $reason ($code)"
+        .KeyExpired => "the temporary key expired, the last request may have completed"
+        .BindingFailed => "Telegram did not bind the temporary key"
         .TimedOut => "Telegram did not answer in time"
         .Link { .. } => "the connection to Telegram broke"
         _ => "Telegram: $e"
