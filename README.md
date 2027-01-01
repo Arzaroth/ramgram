@@ -53,6 +53,17 @@ guest/boot --telegram
 that file like a password. `logout` deletes the channel and signs out. [More about
 it](brain/features/telegram.md).
 
+By default ramgram uses direct TCP and long-lived keys. To use obfuscated TCP and
+temporary keys, set these in the shell that runs the commands above.
+
+```sh
+export RAMGRAM_TRANSPORT=obfuscated
+export RAMGRAM_TEMPORARY_KEYS=1
+```
+
+[Telegram connection settings](brain/features/telegram.md#connection-settings) also
+cover WebSocket, experimental secure WebSocket and MTProxy. The simulator ignores them.
+
 On a real account, the guest's Python was swapped out completely, came back and answered 2+2 in 1.5
 seconds. [All the numbers](brain/features/telegram.md), and [more about the
 guest](brain/features/guest.md).

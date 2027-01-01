@@ -1,0 +1,150 @@
+namespace ramgram.wss
+
+linear struct Slot {
+    id: [u8; 16]
+    conn: std.sync.Shared<std.sync.Mutex<Option<tls.Conn>>>
+}
+
+priv fn lookup(slots: Vec<Slot>, id: [u8; 16]) -> u64 fails { telegore.net.LinkError } {
+    for i in 0..slots.len_linear() {
+        if std.crypto.ct_eq(slots.view_linear()[i].id, id) { return i }
+    }
+    fail .TlsFailed
+}
+
+fn release(move shared: std.sync.Shared<std.sync.Mutex<Option<tls.Conn>>>) needs { tls.Tls } {
+    std.sync.Shared.release_mutex_with(move shared) { move remaining =>
+        match move remaining {
+            .Some(conn) => tls.Tls.close(move conn)
+            .None => {}
+        }
+    }
+}
+
+fn acquire(slots: std.sync.Mutex<Vec<Slot>>, id: [u8; 16]) -> std.sync.Shared<std.sync.Mutex<Option<tls.Conn>>> fails { telegore.net.LinkError } {
+    slots.with(|mut all| {
+        let at = lookup(all, id)?
+        all.view_linear()[at].conn.share()
+    })
+}
+
+priv fn finish(move slot: Slot) -> Vec<u8> needs { tls.Tls } {
+    let Slot { id: _, conn: shared } = move slot
+    defer release(move shared)
+    let out: Vec<u8> = []
+    let active = shared.with_mutex(|mut current| current.take())
+    let .Some(conn) = move active else { return [] }
+    let _ = tls.Tls.close_notify(move conn, mut out)
+    out
+}
+
+fn close_slot(slots: std.sync.Mutex<Vec<Slot>>, id: [u8; 16]) -> Vec<u8> needs { tls.Tls } {
+    let removed: Option<Slot> = slots.with(|mut all| {
+        let at = lookup(all, id) catch { _ => return .None }
+        try all.swap_remove(at)
+    })
+    match move removed {
+        .Some(slot) => finish(move slot)
+        .None => []
+    }
+}
+
+fn shutdown(move slots: std.sync.Mutex<Vec<Slot>>) needs { tls.Tls } {
+    let all = std.sync.Mutex.into_inner(move slots)
+    all.drain_with(|move s| { let _ = finish(move s) })
+}
+
+fn connect(slots: std.sync.Mutex<Vec<Slot>>, host: str, roots: tls.TrustStore, random: Vec<u8>, now: std.time.Timestamp) -> [u8; 16] needs { tls.Tls } fails { telegore.net.LinkError } {
+    let id: [u8; 16] = [0; 16]
+    let seed: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut seed)
+    if random.len() != 48 { fail .NoRandomness }
+    for i in 0..16 { id[i] = random[i] }
+    for i in 0..32 { seed[i] = random[16 + i] }
+    let server_name = tls.ServerName.parse(host) catch { _ => fail .TlsFailed }
+    let client = tls.Client.from_config(tls.ClientConfig { server_name, roots: roots.clone(), alpn: ["http/1.1"] })
+    defer tls.Client.close(move client)
+    let conn = client.open(seed, now) catch { _ => fail .TlsFailed }
+    let shared = std.sync.Shared.new_mutex<Option<tls.Conn>>(.Some(move conn))
+    defer release(move shared)
+    slots.with(|mut all| {
+        if (try lookup(all, id)).is_ok() { fail telegore.net.LinkError.NoRandomness }
+        all.push_linear(Slot { id, conn: shared.share() })
+    })
+    id
+}
+
+pub layer Lookup: telegore.net.Lookup needs { std.sys.Dns, std.sys.Threads } {
+    fn resolve(host: str) -> std.sys.SocketAddr fails { telegore.net.LinkError } {
+        let answers = std.sys.Dns.resolve(host) catch { _ => fail .TlsFailed }
+        for ip in answers {
+            if (try std.sys.SocketAddr.parse_ip(ip, 443)) is .Ok(address) { return address }
+        }
+        fail .TlsFailed
+    }
+
+    fn refresh(host: str) -> std.sys.Thread<Vec<str>> fails { telegore.net.LinkError } {
+        // The refresh thread can outlive the caller, so its resolver must be stateless.
+        provide { std.sys.Dns.Live } {
+            match std.sys.Thread.spawn(host.clone(), { move name => std.sys.Dns.resolve(name) ?? [] }) {
+                .Ok(job) => move job
+                .Err(_) => fail .TlsFailed
+            }
+        }
+    }
+}
+
+pub layer Provider(roots: tls.TrustStore): telegore.net.Tls needs { tls.Tls, std.sys.Clock, std.sys.Random } {
+    let slots: std.sync.Mutex<Vec<Slot>> = std.sync.Mutex.new(Vec.new_linear<Slot>())
+    defer shutdown(move slots)
+
+    fn start(host: str) -> [u8; 16] fails { telegore.net.LinkError } {
+        let random = std.sys.Random.bytes(48) catch { _ => fail .NoRandomness }
+        defer random.zeroize()
+        let now = std.sys.Clock.wall()
+        connect(slots, host, roots, random, now)?
+    }
+
+    fn handshake(id: [u8; 16], mut input: Vec<u8>, mut reply: Vec<u8>) -> bool fails { telegore.net.LinkError } {
+        let shared = acquire(slots, id)?
+        defer release(move shared)
+        shared.with_mutex(|mut active| {
+            let .Some(conn) = active else { fail telegore.net.LinkError.TlsFailed }
+            let status = tls.Tls.step(conn, mut input, mut reply) catch { _ => fail telegore.net.LinkError.TlsFailed }
+            match status {
+                .NeedMore => false
+                .Established { .. } => true
+                _ => fail telegore.net.LinkError.TlsFailed
+            }
+        })
+    }
+
+    fn seal(id: [u8; 16], data: [u8]) -> Vec<u8> fails { telegore.net.LinkError } {
+        let shared = acquire(slots, id)?
+        defer release(move shared)
+        shared.with_mutex(|mut active| {
+            let .Some(conn) = active else { fail telegore.net.LinkError.TlsFailed }
+            let out: Vec<u8> = []
+            tls.Tls.seal(conn, data, mut out) catch { _ => fail telegore.net.LinkError.TlsFailed }
+            out
+        })
+    }
+
+    fn read_record(id: [u8; 16], mut input: Vec<u8>, mut plain: Vec<u8>, mut reply: Vec<u8>) -> bool fails { telegore.net.LinkError } {
+        let shared = acquire(slots, id)?
+        defer release(move shared)
+        shared.with_mutex(|mut active| {
+            let .Some(conn) = active else { fail telegore.net.LinkError.TlsFailed }
+            let status = tls.Tls.open_record(conn, mut input, mut plain, mut reply) catch { _ => fail telegore.net.LinkError.TlsFailed }
+            match status {
+                .NeedMore => false
+                .Handled | .Data => true
+                .PeerClosed => fail telegore.net.LinkError.Closed
+            }
+        })
+    }
+
+    fn close(id: [u8; 16]) -> Vec<u8> {
+        close_slot(slots, id)
+    }
+}

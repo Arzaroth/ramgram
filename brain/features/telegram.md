@@ -21,6 +21,43 @@ channel yourself.
 `serve --telegram` first deletes what an earlier run left in the channel, since nobody has the key
 to it any more. Only one ramgram at a time can use the account.
 
+## Connection settings
+
+Set these variables in the shell that runs `ramgram login`, `ramgram serve --telegram`,
+`guest/boot --telegram`, `ramgram logout` or the Telegram benchmark. Every process
+reads its own environment. The account file does not store these settings.
+The simulator ignores them.
+
+| `RAMGRAM_TRANSPORT` | Connection |
+| --- | --- |
+| `tcp` (default) | Direct TCP |
+| `obfuscated` | Obfuscated TCP |
+| `ws` | WebSocket on port 80. The HTTP upgrade is visible. |
+| `wss` | Secure WebSocket on port 443. Uses the system trust store and Blood's experimental, unaudited TLS provider. |
+| `mtproxy` | Connect through the configured MTProxy for every data centre. |
+
+Set `RAMGRAM_TEMPORARY_KEYS=1` with any transport to bind fresh in-memory keys for
+API calls. Leave it unset or use `0` for long-lived keys. The saved identity still
+grants account access. A failed binding stops the connection. A request in flight
+when a key expires may already have completed. Check the channel before repeating
+an account operation. A retried pack may leave a duplicate until the next cleanup.
+
+For MTProxy, replace this example address with the proxy's numeric IP address and
+port. Enclose IPv6 addresses in square brackets.
+
+```sh
+export RAMGRAM_TRANSPORT=mtproxy
+export RAMGRAM_MTPROXY_ADDRESS=192.0.2.1:443
+export RAMGRAM_MTPROXY_SECRET_FILE="$HOME/.config/ramgram/proxy-secret"
+```
+
+Keep the secret in a private regular file (mode `0600`, at most 64 bytes).
+Use 32 hex digits for intermediate framing or prepend `dd` for padded intermediate.
+A trailing newline is fine. Fake TLS secrets are unsupported. The proxy can see
+your address and traffic patterns. Unset both proxy variables before switching
+to another transport. Invalid settings exit with status 2. A failed proxy or WSS
+connection never falls back to direct TCP or plain WebSocket.
+
 ## In the channel
 
 Each [pack](pages.md) is a file in a message of its own. Up to twelve
@@ -66,6 +103,9 @@ what your account may send.
 The real one is less even, so its worst page is slower. Nothing in the tests or in CI talks to Telegram.
 
 ## Sources
+
+- [src/chat/connection.blood](../../src/chat/connection.blood), settings and trust roots
+- [Connection decision](../decisions/DEC-20270101-12c350-telegram-connection.md), provider and defaults
 
 - [src/chat/telegram.blood](../../src/chat/telegram.blood), the channel
 - [src/account/login.blood](../../src/account/login.blood), signing in and out

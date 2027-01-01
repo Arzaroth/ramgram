@@ -88,7 +88,7 @@ test "an account is made, used by one at a time and given up" {
 priv fn logs_in(path: str, usual: telegore.Options) -> bool needs { Machine, std.tasks.Tasks } { run(.Login {}, path, usual, .Some(ramgram.chat.known())) == 0 }
 
 test "without a command the program explains itself" {
-    provide { std.sys.Unix.Live, ramgram.Loopback, std.sys.Env.Empty, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)) } { assert obey() != 0 }
+    provide { std.sys.Unix.Live, ramgram.Loopback, tls.Unaudited, std.sys.TlsRoots.Empty, std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Env.Empty, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)) } { assert obey() != 0 }
 }
 
 test "a login that cannot be kept is undone" {
@@ -110,5 +110,29 @@ test "a login that cannot be kept is undone" {
         std.sys.Fs.create_dir_mode(mine, 0o700)?
         assert ramgram.account.make_folder(std.path.join(mine, "account"))?
         assert run(.Login {}, "/tmp/account", ramgram.chat.options_at(port), .None) == 1 && !std.sys.Fs.exists("/tmp/account")?
+    }
+}
+
+test "invalid settings stop account commands but do not affect the simulator" {
+    let env = std.sys.EnvMap.from_in(.Exact, [("RAMGRAM_TRANSPORT", "unknown")])?
+    provide { std.sys.Unix.Live, ramgram.Loopback, tls.Unaudited, std.sys.TlsRoots.Empty, std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Env.Fixed(move env), std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)) } {
+        for command in [Command.Login {}, Command.Logout {}, serving(true)] {
+            assert dispatch(command, "/dev/null/account") == 2
+        }
+        assert dispatch(serving(false), "/dev/null/account") == 1
+        provide { std.sys.Env.Empty } { assert dispatch(.Logout {}, "/dev/null/account") == 1 }
+    }
+}
+
+priv layer NoEntropy: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: std.os.EIO } }
+}
+
+test "missing entropy stops both the disk and WSS before they can send anything" {
+    provide { ramgram.Loopback, std.sys.Unix.Live, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)), tls.Unaudited } {
+        provide { NoEntropy, ramgram.wss.Provider(tls.TrustStore.new()) } {
+            assert (try telegore.net.Tls.start("example.org")).err() is .Some(.NoRandomness)
+            assert run(serving(false), "/dev/null/account", ramgram.chat.options(0), .None) == 1
+        }
     }
 }

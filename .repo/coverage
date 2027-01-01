@@ -18,7 +18,7 @@ from pathlib import Path
 
 FLOOR = 0.98
 PACKAGES = {
-    "ramgram": (Path("."), "src", ["telegore.Network", "std.sys.Env", "std.sys.Fs", "std.sys.Process", "std.sys.Stdio", "std.sys.Tty", "std.sys.Unix"]),
+    "ramgram": (Path("."), "src", ["telegore.Network", "std.sys.Dns", "std.sys.Threads", "std.sys.TlsRoots", "std.sys.Env", "std.sys.Fs", "std.sys.Process", "std.sys.Stdio", "std.sys.Tty", "std.sys.Unix"]),
 }
 TEST = re.compile(r'^test "(.*)" \{$')
 FUNCTION = re.compile(r"^(\s*)(?:pub |priv )?fn .*\{")
@@ -26,6 +26,7 @@ CLAUSE = re.compile(r"\b(?:needs|fails|from) \{[^}]*\}")
 PER_PART = 60
 # What a program does not get by itself, and what to provide for it.
 PROVIDED = {
+    "tls.Tls": "tls.Unaudited",
     "std.tasks.Tasks": "std.tasks.PoolTasks",
     "ramgram.chat.Chat": "ramgram.chat.Chat.Pretend(ramgram.chat.CALM)",
     "ramgram.account.Asker": "ramgram.account.Asker.Terminal",

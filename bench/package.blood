@@ -1,6 +1,7 @@
 Package {
     name: "bench"
     deps: [
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "ramgram", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty] }
         Dep { name: "telegore", source: .Git { url: "https://github.com/Arzaroth/telegore.git", tag: "v0.2.0" }, caps: [.Clock, .Net, .Random] }
     ]

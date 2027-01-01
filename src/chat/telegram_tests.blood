@@ -128,6 +128,7 @@ test "without a connection the chat asks for patience" {
 }
 
 test "errors are told in words" {
+    assert said(.KeyExpired).contains("may have completed") && said(.BindingFailed).contains("bind")
     assert said(.Refused { code: 400, reason: "CHANNEL_PRIVATE" }) == "Telegram refused: CHANNEL_PRIVATE (400)"
     assert said(.TimedOut).contains("in time") && said(.Link { cause: .Closed }).contains("broke") && said(.NoRandomness).contains("NoRandomness")
 }
