@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 - 2027-01-01
+
 - Choose TCP, obfuscated TCP, WebSocket, secure WebSocket or MTProxy with
   `RAMGRAM_TRANSPORT`. MTProxy reads its secret from a file. Secure WebSocket
   uses Blood's experimental, unaudited TLS provider.

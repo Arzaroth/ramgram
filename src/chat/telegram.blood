@@ -9,7 +9,7 @@ const NAME: str = "ramgram"
 
 /// How ramgram introduces itself and how much it puts up with. A short wait costs less than
 /// sending two megabytes again.
-pub fn options(api_id: i32) -> telegore.Options { telegore.Options { api_id, device: NAME, version: "0.1.0", patience_seconds: 20, quiet_seconds: 15 } }
+pub fn options(api_id: i32) -> telegore.Options { telegore.Options { api_id, device: NAME, version: "0.2.0", patience_seconds: 20, quiet_seconds: 15 } }
 
 /// A private channel of one account. Every task that is busy with it has its own connection, for
 /// a client serves one at a time.

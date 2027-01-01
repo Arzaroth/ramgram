@@ -2,7 +2,7 @@ namespace ramgram
 
 /// Swap space for a virtual machine, kept somewhere else.
 @derive(cli.Command)
-@cli.Command(name: "ramgram", version: "0.1.0", after_help: "Telegram settings (environment)\n  RAMGRAM_TRANSPORT=tcp|obfuscated|ws|wss|mtproxy (default tcp)\n  RAMGRAM_TEMPORARY_KEYS=0|1 (default 0)\n  MTProxy requires RAMGRAM_MTPROXY_ADDRESS and RAMGRAM_MTPROXY_SECRET_FILE.")
+@cli.Command(name: "ramgram", version: "0.2.0", after_help: "Telegram settings (environment)\n  RAMGRAM_TRANSPORT=tcp|obfuscated|ws|wss|mtproxy (default tcp)\n  RAMGRAM_TEMPORARY_KEYS=0|1 (default 0)\n  MTProxy requires RAMGRAM_MTPROXY_ADDRESS and RAMGRAM_MTPROXY_SECRET_FILE.")
 pub enum Command {
     /// Offer a disk over NBD on a Unix socket.
     Serve {
