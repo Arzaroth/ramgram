@@ -291,3 +291,32 @@ priv fn telling(updates: Vec<telegore.api.Update>, chats: Vec<telegore.api.Chat>
 priv fn listing(messages: Vec<telegore.api.Message>) -> Vec<u8> {
     telegore.tl.encode(telegore.api.messages.Messages.ChannelMessages { pts: 1, count: messages.len().to_i32(), messages: messages.clone(), topics: [], chats: [], users: [] })
 }
+
+priv fn greeting(listener: std.os.Fd, minimum: u64) -> Vec<u8> needs { std.sys.Net } {
+    let guest = std.sys.Net.accept(listener) catch { _ => return [] }
+    defer std.sys.Net.close_quiet(move guest)
+    let got = std.bytes.Bytes.new()
+    let _ = try fill(guest, mut got, minimum)
+    got.into_vec()
+}
+
+test "a connection lost during logout leaves the account available" {
+    provide { ramgram.Loopback, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs } {
+        let folder = std.r#test.TempDir.with_prefix("interrupted")?
+        defer std.r#test.TempDir.close(move folder)?
+        let path = std.path.join(folder.path(), "account")
+        let account = ramgram.account.Account { api_id: 1, identity: known(), channel_id: CHANNEL_ID, access_hash: ACCESS_HASH }
+        account.save(path)?
+        let (listener, port) = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let settings = options_at(port)
+        settings.reconnects = 0
+        scope {
+            let server = fork { greeting(listener, 12) }
+            let result: Option<bool> = try ramgram.account.log_out(path, settings, account)
+            assert result.is_none()
+            assert std.tasks.Task.join_ok(move server).len() >= 12
+            assert ramgram.account.Account.load(path)?.is_some()
+        }
+    }
+}

@@ -50,9 +50,12 @@ pub layer Lookup: telegore.net.Lookup needs { std.sys.Dns, std.sys.Threads } {
     }
 
     fn refresh(host: str) -> std.sys.Thread<Vec<str>> fails { telegore.net.LinkError } {
-        match std.sys.Thread.spawn(host.clone(), { move name => std.sys.Dns.resolve(name) ?? [] }) {
-            .Ok(job) => move job
-            .Err(_) => fail .TlsFailed
+        // The refresh thread can outlive the caller, so its resolver must be stateless.
+        provide { std.sys.Dns.Live } {
+            match std.sys.Thread.spawn(host.clone(), { move name => std.sys.Dns.resolve(name) ?? [] }) {
+                .Ok(job) => move job
+                .Err(_) => fail .TlsFailed
+            }
         }
     }
 }
