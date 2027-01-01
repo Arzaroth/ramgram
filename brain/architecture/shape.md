@@ -12,7 +12,8 @@ The guest swaps on a disk that QEMU gives it. QEMU gets that disk from ramgram o
 Unix socket. ramgram runs on the host and [never provides swap to the host
 itself](../decisions/DEC-20261231-39192a-swap-in-a-channel.md).
 
-The Telegram part comes from [telegore](https://github.com/Arzaroth/telegore).
+The server and the Telegram benchmark use [telegore 0.2.0](https://github.com/Arzaroth/telegore/releases/tag/v0.2.0).
+Both use its default direct TCP transport.
 
 ## One request
 

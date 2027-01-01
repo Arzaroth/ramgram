@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update the Telegram client and benchmark to telegore 0.2.0. Both still use direct TCP.
+
 ## 0.1.0 - 2026-12-31
 
 A joke that works. Use a disposable virtual machine and keep important data out of
