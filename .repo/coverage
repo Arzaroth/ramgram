@@ -18,7 +18,7 @@ from pathlib import Path
 
 FLOOR = 0.98
 PACKAGES = {
-    "ramgram": (Path("."), "src", ["std.sys.Clock", "std.sys.Env", "std.sys.Fs", "std.sys.Net", "std.sys.Poll", "std.sys.Process", "std.sys.Random", "std.sys.Stdio", "std.sys.Tty", "std.sys.Unix"]),
+    "ramgram": (Path("."), "src", ["telegore.Network", "std.sys.Env", "std.sys.Fs", "std.sys.Process", "std.sys.Stdio", "std.sys.Tty", "std.sys.Unix"]),
 }
 TEST = re.compile(r'^test "(.*)" \{$')
 FUNCTION = re.compile(r"^(\s*)(?:pub |priv )?fn .*\{")
@@ -31,7 +31,7 @@ PROVIDED = {
     "ramgram.account.Asker": "ramgram.account.Asker.Terminal",
 }
 PROVIDE = re.compile(r"\bprovide \{ (.*?) \} \{")
-USUAL = re.compile(r"std\.sys\.(\w+\.Live|System\w+)|std\.tasks\.PoolTasks")
+USUAL = re.compile(r"std\.sys\.(\w+\.Live|System\w+)|std\.tasks\.PoolTasks|ramgram\.Loopback")
 
 
 def run(*command, cwd):
