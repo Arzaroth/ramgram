@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-- Update the Telegram client and benchmark to telegore 0.2.0. Both still use direct TCP.
+- Choose TCP, obfuscated TCP, WebSocket, secure WebSocket or MTProxy with
+  `RAMGRAM_TRANSPORT`. MTProxy reads its secret from a file. Secure WebSocket
+  uses Blood's experimental, unaudited TLS provider.
+- Set `RAMGRAM_TEMPORARY_KEYS=1` to bind temporary keys for Telegram API calls.
+  The saved account identity still needs protection.
+- Update the server and benchmark to telegore 0.2.0. Both default to direct TCP
+  and long-lived keys. The simulator ignores the new settings.
 
 ## 0.1.0 - 2026-12-31
 

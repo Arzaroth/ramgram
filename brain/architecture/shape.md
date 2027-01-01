@@ -13,7 +13,9 @@ Unix socket. ramgram runs on the host and [never provides swap to the host
 itself](../decisions/DEC-20261231-39192a-swap-in-a-channel.md).
 
 The server and the Telegram benchmark use [telegore 0.2.0](https://github.com/Arzaroth/telegore/releases/tag/v0.2.0).
-Both use its default direct TCP transport.
+Both read the same [connection settings](../features/telegram.md#connection-settings).
+Direct TCP remains the default. Only secure WebSocket uses the system trust
+store and the [TLS provider](../../src/wss/provider.blood).
 
 ## One request
 
