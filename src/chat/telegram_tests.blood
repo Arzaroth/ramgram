@@ -9,7 +9,7 @@ priv fn noise(size: u64) -> Vec<u8> {
 }
 
 test "a message can be read in parts until it is deleted" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+    provide { ramgram.Loopback, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let hall = new_hall()
         defer std.sync.Shared.release_mutex(move hall)
         let (listener, port) = listen()?
@@ -35,7 +35,7 @@ test "a message can be read in parts until it is deleted" {
 }
 
 test "a file is found again when Telegram calls it something else" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+    provide { ramgram.Loopback, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let hall = new_hall()
         defer std.sync.Shared.release_mutex(move hall)
         let (listener, port) = listen()?
@@ -59,7 +59,7 @@ test "a file is found again when Telegram calls it something else" {
 }
 
 test "only a refusal is final" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+    provide { ramgram.Loopback, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let hall = new_hall()
         defer std.sync.Shared.release_mutex(move hall)
         let (listener, port) = listen()?
@@ -85,7 +85,7 @@ test "only a refusal is final" {
 priv fn comes_back(bytes: Vec<u8>) -> bool needs { Chat } { (try Chat.post(bytes)) is .Ok(message) && (try Chat.fetch(message, 0, bytes.len())) == .Ok(bytes.clone()) }
 
 test "several posts and fetches go on at once" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+    provide { ramgram.Loopback, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let hall = new_hall()
         defer std.sync.Shared.release_mutex(move hall)
         let (listener, port) = listen()?
@@ -102,7 +102,7 @@ test "several posts and fetches go on at once" {
 }
 
 test "what an earlier run left is deleted, page by page" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
+    provide { ramgram.Loopback, std.tasks.PoolTasks } {
         let hall = new_hall()
         defer std.sync.Shared.release_mutex(move hall)
         let (listener, port) = listen()?
@@ -120,7 +120,7 @@ test "what an earlier run left is deleted, page by page" {
 }
 
 test "without a connection the chat asks for patience" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null } {
+    provide { ramgram.Loopback, std.sys.Stdio.Null } {
         let (listener, port) = listen()?
         std.sys.Net.close_quiet(move listener)
         provide { Chat.Telegram(options_at(port), known(), CHANNEL) } { assert (try Chat.post([1])) == .Err(.TooSoon { wait: TROUBLE }) }

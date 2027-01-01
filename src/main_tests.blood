@@ -1,5 +1,7 @@
 namespace ramgram
 
+pub layer Loopback = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live }
+
 priv fn bytes(text: str) -> u64 { if Size.parse(text) is .Some(size) { size.bytes } else { 0 } }
 
 test "sizes are written with powers of 1024" {
@@ -25,13 +27,13 @@ layer Reciter(words: str, said: std.sync.Atomic<u64>): ramgram.account.Asker {
 priv fn serving(telegram: bool) -> Command { .Serve { socket: "/dev/null/disk", size: Size { bytes: PAGE }, telegram } }
 
 test "a socket that cannot be made ends the program" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)) } {
+    provide { std.sys.Unix.Live, ramgram.Loopback, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)) } {
         assert run(serving(false), "/dev/null/account", ramgram.chat.options(0), .None) == 1
     }
 }
 
 test "an account is made, used by one at a time and given up" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("x|-1|1|hash|1|hash|+999|1|secret|1|hash|+999|1|1|hash|+999|1|1|hash|+999|1|1|hash|+999|1", std.sync.Atomic.new(0)) } {
+    provide { std.sys.Unix.Live, ramgram.Loopback, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("x|-1|1|hash|1|hash|+999|1|secret|1|hash|+999|1|1|hash|+999|1|1|hash|+999|1|1|hash|+999|1", std.sync.Atomic.new(0)) } {
         let folder = std.r#test.TempDir.with_prefix("account")?
         defer std.r#test.TempDir.close(move folder)?
         let path = std.path.join(folder.path(), "new/ramgram/account")
@@ -86,11 +88,11 @@ test "an account is made, used by one at a time and given up" {
 priv fn logs_in(path: str, usual: telegore.Options) -> bool needs { Machine, std.tasks.Tasks } { run(.Login {}, path, usual, .Some(ramgram.chat.known())) == 0 }
 
 test "without a command the program explains itself" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)) } { assert obey() != 0 }
+    provide { std.sys.Unix.Live, ramgram.Loopback, std.sys.Env.Empty, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)) } { assert obey() != 0 }
 }
 
 test "a login that cannot be kept is undone" {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("1|hash|+999|1", std.sync.Atomic.new(0)) } {
+    provide { std.sys.Unix.Live, ramgram.Loopback, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("1|hash|+999|1", std.sync.Atomic.new(0)) } {
         let folder = std.r#test.TempDir.with_prefix("account")?
         defer std.r#test.TempDir.close(move folder)?
         let hall = ramgram.chat.new_hall()

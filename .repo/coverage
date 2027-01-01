@@ -31,7 +31,7 @@ PROVIDED = {
     "ramgram.account.Asker": "ramgram.account.Asker.Terminal",
 }
 PROVIDE = re.compile(r"\bprovide \{ (.*?) \} \{")
-USUAL = re.compile(r"std\.sys\.(\w+\.Live|System\w+)|std\.tasks\.PoolTasks")
+USUAL = re.compile(r"std\.sys\.(\w+\.Live|System\w+)|std\.tasks\.PoolTasks|ramgram\.Loopback")
 
 
 def run(*command, cwd):
