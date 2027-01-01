@@ -105,3 +105,37 @@ test "WSS loads roots only from the selected store and never falls back" {
         provide { MissingRoots } { assert (try ramgram.chat.configured(42)).is_err() }
     }
 }
+
+test "a busy WSS connection leaves the registry and other connections available" {
+    provide { tls.Unaudited, std.sys.Clock.Live, std.sys.Random.Live } {
+        let slots = std.sync.Mutex.new(Vec.new_linear<Slot>())
+        defer shutdown(move slots)
+        let roots = tls.TrustStore.new()
+        roots.insert_der(authority()?)?
+        let name = "venus.web.telegram.org"
+        let now = std.sys.Clock.wall()
+        let random = std.sys.Random.bytes(48)?
+        let first = connect(slots, name, roots, random, now)?
+        let other = connect(slots, name, roots, std.sys.Random.bytes(48)?, now)?
+        assert (try connect(slots, name, roots, random, now)).err() is .Some(.NoRandomness)
+        let held = acquire(slots, first)?
+        defer release(move held)
+        held.with_mutex { mut current =>
+            assert current.is_some()
+            let next = acquire(slots, other)?
+            defer release(move next)
+            let started = next.try_with_mutex { mut active =>
+                let .Some(conn) = active else { return false }
+                let rx: Vec<u8> = []
+                let tx: Vec<u8> = []
+                tls.Tls.step(conn, mut rx, mut tx)? is .NeedMore && !tx.is_empty()
+            }
+            assert started == .Some(true)
+        }
+        let _ = close_slot(slots, first)
+        assert held.with_mutex(|mut current| current.is_none())
+        assert close_slot(slots, first).is_empty()
+        assert connect(slots, name, roots, random, now)? == first
+        assert held.with_mutex(|mut current| current.is_none())
+    }
+}

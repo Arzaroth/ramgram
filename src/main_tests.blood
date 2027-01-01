@@ -123,3 +123,16 @@ test "invalid settings stop account commands but do not affect the simulator" {
         provide { std.sys.Env.Empty } { assert dispatch(.Logout {}, "/dev/null/account") == 1 }
     }
 }
+
+priv layer NoEntropy: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: std.os.EIO } }
+}
+
+test "missing entropy stops both the disk and WSS before they can send anything" {
+    provide { ramgram.Loopback, std.sys.Unix.Live, std.sys.SystemFs, std.sys.Stdio.Null, std.tasks.PoolTasks, Reciter("", std.sync.Atomic.new(0)), tls.Unaudited } {
+        provide { NoEntropy, ramgram.wss.Provider(tls.TrustStore.new()) } {
+            assert (try telegore.net.Tls.start("example.org")).err() is .Some(.NoRandomness)
+            assert run(serving(false), "/dev/null/account", ramgram.chat.options(0), .None) == 1
+        }
+    }
+}
